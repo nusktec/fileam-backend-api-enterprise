@@ -1,4 +1,5 @@
 import { prisma } from "../../config/database";
+import { clientApplicationCitRate } from "./clientCitRate";
 
 export type TaxConfigurationUpdate = {
   vat?: boolean;
@@ -8,6 +9,40 @@ export type TaxConfigurationUpdate = {
   pit?: boolean;
   stampDuties?: boolean;
 };
+
+export async function getTaxConfiguration(
+  companyId: string,
+  linkedUserId?: string | null,
+) {
+  const [config, assumptions] = await Promise.all([
+    prisma.clientTaxConfiguration.findUnique({ where: { companyId } }),
+    linkedUserId
+      ? prisma.clientTaxAssumptions.findUnique({
+          where: { clientUserId: linkedUserId },
+        })
+      : prisma.clientTaxAssumptions.findFirst({
+          where: { companyId },
+          orderBy: { updatedAt: "desc" },
+        }),
+  ]);
+  const applicationCitRate = await clientApplicationCitRate({
+    clientUserId: linkedUserId ?? undefined,
+    companyId,
+  });
+
+  return {
+    vat: config?.vat ?? false,
+    paye: config?.paye ?? false,
+    wht: config?.wht ?? false,
+    cit: config?.cit ?? false,
+    pit: config?.pit ?? false,
+    stampDuties: config?.stampDuties ?? false,
+    vatRegistrationStatus:
+      assumptions?.vatRegistrationStatus ?? "not-registered",
+    applicationCitRate,
+    msmeExemptionEligible: assumptions?.msmeExemptionEligible ?? false,
+  };
+}
 
 export async function upsertTaxConfiguration(
   companyId: string,

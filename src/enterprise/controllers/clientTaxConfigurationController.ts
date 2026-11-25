@@ -2,7 +2,23 @@ import { Response } from "express";
 import { matchedData } from "express-validator";
 import { IRequest } from "../../interfaces/CustomRequest";
 import { sendResult, sendServerError } from "../utils/controllerHelpers";
-import { upsertTaxConfiguration } from "../services/clientTaxConfigurationService";
+import {
+  getTaxConfiguration,
+  upsertTaxConfiguration,
+} from "../services/clientTaxConfigurationService";
+
+export async function getTaxConfigurationHandler(
+  req: IRequest,
+  res: Response,
+): Promise<void> {
+  const companyId = req.companyId!;
+  try {
+    const data = await getTaxConfiguration(companyId, req.linkedUserId);
+    sendResult(res, "Tax configuration", data);
+  } catch {
+    sendServerError(res, "Failed to get tax configuration");
+  }
+}
 
 export async function putTaxConfiguration(
   req: IRequest,
@@ -22,7 +38,9 @@ export async function putTaxConfiguration(
   };
   try {
     const config = await upsertTaxConfiguration(companyId, data);
+    const full = await getTaxConfiguration(companyId, req.linkedUserId);
     sendResult(res, "Tax configuration updated", {
+      ...full,
       vat: config.vat,
       paye: config.paye,
       wht: config.wht,

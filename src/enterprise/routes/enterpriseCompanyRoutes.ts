@@ -13,7 +13,16 @@ import {
   getClientDetailsHandler,
   getClientDashboardHandler,
 } from "../controllers/clientBusinessProfileController";
-import { putTaxConfiguration } from "../controllers/clientTaxConfigurationController";
+import {
+  getTaxConfigurationHandler,
+  putTaxConfiguration,
+} from "../controllers/clientTaxConfigurationController";
+import {
+  getTransactionDetail,
+  getTransactionComments,
+  getTransactionEvidence,
+  getTransactionAuditLog,
+} from "../controllers/transactionDetailController";
 import { enterpriseValidations } from "../../middlewares/validations/enterpriseValidation";
 
 const router = express.Router({ mergeParams: true });
@@ -30,10 +39,25 @@ router.put(
   ...enterpriseValidations.validateClientContact,
   putClientContact,
 );
+router.get("/tax-configuration", getTaxConfigurationHandler);
 router.put(
   "/tax-configuration",
   ...enterpriseValidations.validateTaxConfiguration,
   putTaxConfiguration,
+);
+
+router.get("/transactions/:transactionId", getTransactionDetail);
+router.get(
+  "/transactions/:transactionId/comments",
+  getTransactionComments,
+);
+router.get(
+  "/transactions/:transactionId/evidence",
+  getTransactionEvidence,
+);
+router.get(
+  "/transactions/:transactionId/audit-log",
+  getTransactionAuditLog,
 );
 
 router.use("/business-profile", enterpriseBusinessProfileRoutes);

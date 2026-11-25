@@ -23,7 +23,7 @@ async function runJob(jobId: string, clientUserId: string, year: number) {
     await prisma.enterpriseTaxOptimizeJob.update({
       where: { id: jobId },
       data: {
-        status: "completed",
+        status: "complete",
         result,
         completedAt: new Date(),
         error: null,
@@ -72,9 +72,11 @@ export const featuresTaxOptimizeJobService = {
       throw new HttpReplyError(HttpStatusCode.NOT_FOUND, "Job not found");
     }
 
+    const status =
+      job.status === "completed" ? "complete" : job.status;
     return {
       jobId: job.id,
-      status: job.status,
+      status,
       year: job.year,
       startedAt: job.createdAt.toISOString(),
       completedAt: job.completedAt?.toISOString() ?? null,

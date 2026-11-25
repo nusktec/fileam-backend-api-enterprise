@@ -1,0 +1,13 @@
+/** Consultant comments on a client sale/expense pipeline transaction. */
+model EnterpriseTransactionComment {
+  id            String   @id @default(uuid())
+  clientUserId  String   @map("client_user_id")
+  transactionId String   @map("transaction_id")
+  authorUserId  String   @map("author_user_id")
+  author        String
+  text          String
+  createdAt     DateTime @default(now()) @map("created_at")
+
+  @@index([clientUserId, transactionId, createdAt])
+  @@map("enterprise_transaction_comments")
+}

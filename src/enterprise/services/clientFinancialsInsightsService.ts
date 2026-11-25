@@ -118,87 +118,165 @@ export async function getClientCashFlow(
   const endDay = new Date(
     Date.UTC(end.getFullYear(), end.getMonth(), end.getDate()),
   );
-  const [openingRaw, closingRaw] = await Promise.all([
-    ledgerNetByRawCode(linkedUserId, { to: dayBeforeStart }),
-    ledgerNetByRawCode(linkedUserId, { to: endDay }),
-  ]);
+  const flowStart = new Date(
+    Date.UTC(start.getFullYear(), start.getMonth(), start.getDate()),
+  );
+
+  const [openingRaw, closingRaw, periodRaw, movements, sales, expenses] =
+    await Promise.all([
+      ledgerNetByRawCode(linkedUserId, { to: dayBeforeStart }),
+      ledgerNetByRawCode(linkedUserId, { to: endDay }),
+      ledgerNetByRawCode(linkedUserId, { from: flowStart, to: endDay }),
+      ledgerCashFlow(linkedUserId, flowStart, endDay),
+      prisma.sale.findMany({
+        where: {
+          userId: linkedUserId,
+          undoAt: null,
+          saleDate: { gte: start, lte: end },
+        },
+        select: { totalAmount: true },
+      }),
+      prisma.expense.findMany({
+        where: {
+          userId: linkedUserId,
+          undoAt: null,
+          expenseDate: { gte: start, lte: end },
+        },
+        select: { totalAmount: true },
+      }),
+    ]);
+
   const cashAt = (raw: Map<string, number>) => {
     const { chart } = chartNetByCode(raw);
     return normalizeMoneyAmount(chartSum(chart, ["1110", "1120"]));
   };
   const openingCash = cashAt(openingRaw);
   const closingCash = cashAt(closingRaw);
+  const openingChart = chartNetByCode(openingRaw).chart;
+  const closingChart = chartNetByCode(closingRaw).chart;
+  const periodChart = chartNetByCode(periodRaw).chart;
 
-  const flowStart = new Date(
-    Date.UTC(start.getFullYear(), start.getMonth(), start.getDate()),
+  const assetChange = (codes: string[]) =>
+    normalizeMoneyAmount(chartSum(closingChart, codes) - chartSum(openingChart, codes));
+  /** Liability balances are credit-normal (debit−credit is negative). Increase in liability = cash in. */
+  const liabilityIncrease = (codes: string[]) =>
+    normalizeMoneyAmount(
+      -chartSum(closingChart, codes) - -chartSum(openingChart, codes),
+    );
+
+  const revenue = sales.reduce((s, r) => s + decimalToNumber(r.totalAmount), 0);
+  const expenseTotal = expenses.reduce(
+    (s, r) => s + decimalToNumber(r.totalAmount),
+    0,
   );
-  const movements = await ledgerCashFlow(linkedUserId, flowStart, endDay);
-  const operatingItems = [...movements.operating];
-  const investingItems = movements.investing;
-  const financingItems = movements.financing;
-  const classified = normalizeMoneyAmount(
-    [...operatingItems, ...investingItems, ...financingItems].reduce(
-      (sum, item) => sum + item.amount,
-      0,
-    ),
+  const netProfit = normalizeMoneyAmount(revenue - expenseTotal);
+  const depreciation = normalizeMoneyAmount(
+    chartSum(periodChart, ["6240", "6250"]),
   );
-  const cashChange = normalizeMoneyAmount(closingCash - openingCash);
-  const unclassified = normalizeMoneyAmount(cashChange - classified);
-  if (unclassified !== 0) {
-    operatingItems.push({
-      label: "Other cash movements",
-      description:
-        "Change in cash and bank that is not tied to a classified journal line",
-      amount: unclassified,
+
+  const adjustments: Array<{ name: string; amount: number }> = [];
+  if (depreciation !== 0) {
+    adjustments.push({ name: "Depreciation", amount: depreciation });
+  }
+  const arChange = assetChange(["1130", "1140", "1150", "1160", "1170", "1180", "1190"]);
+  if (arChange !== 0) {
+    adjustments.push({
+      name:
+        arChange > 0
+          ? "Increase in Accounts Receivable"
+          : "Decrease in Accounts Receivable",
+      amount: normalizeMoneyAmount(-arChange),
+    });
+  }
+  const inventoryChange = assetChange(["1200"]);
+  if (inventoryChange !== 0) {
+    adjustments.push({
+      name:
+        inventoryChange > 0
+          ? "Increase in Inventory"
+          : "Decrease in Inventory",
+      amount: normalizeMoneyAmount(-inventoryChange),
+    });
+  }
+  const apChange = liabilityIncrease(["2110", "2120"]);
+  if (apChange !== 0) {
+    adjustments.push({
+      name:
+        apChange > 0
+          ? "Increase in Accounts Payable"
+          : "Decrease in Accounts Payable",
+      amount: apChange,
     });
   }
 
-  const operatingTotal = operatingItems.reduce((sum, item) => sum + item.amount, 0);
-  const investingTotal = investingItems.reduce((sum, item) => sum + item.amount, 0);
-  const financingTotal = financingItems.reduce((sum, item) => sum + item.amount, 0);
-  const netCashPosition = normalizeMoneyAmount(
-    operatingTotal + investingTotal + financingTotal,
+  let netCashFromOperating = normalizeMoneyAmount(
+    netProfit + adjustments.reduce((s, a) => s + a.amount, 0),
   );
 
-  const insight =
-    unclassified === 0
-      ? `Cash and bank moved by ${formatNgnShort(netCashPosition)} in the period, from ${formatNgnShort(openingCash)} to ${formatNgnShort(closingCash)}.`
-      : `Classified journals explain ${formatNgnShort(classified)} of the ${formatNgnShort(cashChange)} change in cash and bank. The remainder is reported as other cash movements.`;
+  const investingItems = movements.investing.map((item) => ({
+    name: item.label,
+    amount: item.amount,
+  }));
+  const financingItems = movements.financing.map((item) => ({
+    name: item.label,
+    amount: item.amount,
+  }));
+  const netCashFromInvesting = normalizeMoneyAmount(
+    investingItems.reduce((s, i) => s + i.amount, 0),
+  );
+  const netCashFromFinancing = normalizeMoneyAmount(
+    financingItems.reduce((s, i) => s + i.amount, 0),
+  );
 
-  const netProfit = operatingTotal;
+  const netChangeInCash = normalizeMoneyAmount(closingCash - openingCash);
+  const explained = normalizeMoneyAmount(
+    netCashFromOperating + netCashFromInvesting + netCashFromFinancing,
+  );
+  const plug = normalizeMoneyAmount(netChangeInCash - explained);
+  if (plug !== 0) {
+    adjustments.push({
+      name: "Other operating cash movements",
+      amount: plug,
+    });
+    netCashFromOperating = normalizeMoneyAmount(netCashFromOperating + plug);
+  }
+
   const periodLabel = start.toLocaleString("en-GB", {
     month: "long",
     year: "numeric",
   });
+  const insight = `Operating cash flow of ${formatNgnShort(netCashFromOperating)} for ${periodLabel}; cash moved from ${formatNgnShort(openingCash)} to ${formatNgnShort(closingCash)}.`;
 
   return {
     insight,
+    period: periodLabel,
     operating: {
-      total: operatingTotal,
-      items: operatingItems,
       netProfit,
-      adjustments: operatingItems.map((item) => ({
-        name: item.label,
-        amount: item.amount,
+      adjustments,
+      netCashFromOperating,
+      total: netCashFromOperating,
+      items: adjustments.map((a) => ({
+        label: a.name,
+        description: "Indirect method adjustment",
+        amount: a.amount,
       })),
-      netCashFromOperating: operatingTotal,
     },
     investing: {
-      total: investingTotal,
       items: investingItems,
-      netCashFromInvesting: investingTotal,
+      netCashFromInvesting,
+      total: netCashFromInvesting,
     },
     financing: {
-      total: financingTotal,
       items: financingItems,
-      netCashFromFinancing: financingTotal,
+      netCashFromFinancing,
+      total: netCashFromFinancing,
     },
-    netCashPosition,
-    period: periodLabel,
-    netChangeInCash: normalizeMoneyAmount(closingCash - openingCash),
+    netCashPosition: netChangeInCash,
+    netChangeInCash,
     openingCash,
     closingCash,
     cashSource: "ledger" as const,
+    method: "indirect" as const,
     taxgptInsights: [{ type: "insight" as const, text: insight }],
   };
 }

@@ -159,12 +159,18 @@ export async function getBalanceSheet(
   const companyId = req.companyId!;
   const year = req.query.year ? Number(req.query.year) : undefined;
   const month = req.query.month ? Number(req.query.month) : undefined;
+  const dateFrom = req.query.dateFrom
+    ? String(req.query.dateFrom)
+    : undefined;
+  const dateTo = req.query.dateTo ? String(req.query.dateTo) : undefined;
+  const preset = req.query.preset ? String(req.query.preset) : undefined;
   try {
     const data = await enterpriseFinancialsService.getBalanceSheet(
       companyId,
       year,
       month,
       req.linkedUserId,
+      { dateFrom, dateTo, preset },
     );
     if (!data) {
       sendNotFound(res, "Company not found");

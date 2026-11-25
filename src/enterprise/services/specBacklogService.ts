@@ -79,7 +79,7 @@ export const specBacklogService = {
     );
     const { chart: periodChart } = chartNetByCode(dAndARaw);
     const salaries = round(chartSum(periodChart, ["6110", "6120"]));
-    const otherOperatingExpenses = operatingExpenses;
+    const otherOperatingExpenses = Math.max(0, operatingExpenses - salaries);
     const expenseTotal = costOfSales + operatingExpenses;
     const grossProfit = revenue - costOfSales;
     const ebitda = grossProfit - operatingExpenses;
@@ -201,6 +201,7 @@ export const specBacklogService = {
     const baseline = new Map<string, number>([
       ["Revenue", b.revenue],
       ["Cost of Sales", b.costOfSales],
+      ["Salaries", b.salaries],
       ["Operating Expenses", b.otherOperatingExpenses],
       ["Depreciation & Amortisation", b.depreciationAmortisation],
       ["Interest", b.interestExpense],

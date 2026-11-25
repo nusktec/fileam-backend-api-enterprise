@@ -396,6 +396,11 @@
     {
       "key": "ledgerEntryId",
       "value": ""
+    },
+    {
+      "key": "transactionId",
+      "value": "sale-",
+      "description": "Pipeline transaction id (sale-{uuid} or expense-{uuid})"
     }
   ],
   "event": [
@@ -6453,6 +6458,14 @@
                   "name": "Tax *",
                   "item": [
                     {
+                      "name": "Get tax config",
+                      "request": {
+                        "method": "GET",
+                        "url": "{{baseUrl}}/api/v{{apiVersion}}/enterprise/clients/{{clientId}}/tax-configuration",
+                        "description": "Returns tax type flags plus vatRegistrationStatus, applicationCitRate, and msmeExemptionEligible. Defaults: all flags false, vatRegistrationStatus not-registered, applicationCitRate 30, msmeExemptionEligible false."
+                      }
+                    },
+                    {
                       "name": "Update tax config *",
                       "request": {
                         "method": "PUT",
@@ -6466,7 +6479,8 @@
                           "mode": "raw",
                           "raw": "{\"vat\":true,\"paye\":false,\"wht\":true,\"cit\":false,\"pit\":true,\"stampDuties\":false}"
                         },
-                        "url": "{{baseUrl}}/api/v{{apiVersion}}/enterprise/clients/{{clientId}}/tax-configuration"
+                        "url": "{{baseUrl}}/api/v{{apiVersion}}/enterprise/clients/{{clientId}}/tax-configuration",
+                        "description": "Updates tax type flags. Response also includes vatRegistrationStatus, applicationCitRate, and msmeExemptionEligible from tax assumptions."
                       }
                     },
                     {
@@ -6592,8 +6606,8 @@
                       "name": "Balance sheet",
                       "request": {
                         "method": "GET",
-                        "url": "{{baseUrl}}/api/v{{apiVersion}}/enterprise/clients/{{clientId}}/financials/balance-sheet?year=2026",
-                        "description": "Built from posted ledger balances as of the period end. Assets and liabilities are ledger net balances (not income-based estimates). equity.shareCapital is the net credit of Share Capital and Owner Capital entries (0 until one is posted). equity.retainedEarnings is cumulative income less expenses to the as-of date. balanceCheck.difference must be 0. Unlinked companies have no ledger and return zeros."
+                        "url": "{{baseUrl}}/api/v{{apiVersion}}/enterprise/clients/{{clientId}}/financials/balance-sheet?year={{plYear}}&month={{plMonth}}",
+                        "description": "Balance sheet as at the end of the given period. Accepts the same period params as P&L: year, month, preset, dateFrom, dateTo. Built from posted ledger balances. equity.shareCapital is Share Capital + Owner Capital (0 until posted). balanceCheck.difference must be 0."
                       }
                     },
                     {
@@ -6601,7 +6615,7 @@
                       "request": {
                         "method": "GET",
                         "url": "{{baseUrl}}/api/v{{apiVersion}}/enterprise/clients/{{clientId}}/financials/cash-flow?dateFrom=&dateTo=",
-                        "description": "Linked mobile client books only. Same date rules as P&L. Opening and closing cash are ledger cash and bank balances. Section lines are posted cash journals classified by the other side of the entry (fixed assets = investing, loans and equity = financing, everything else = operating). netCashPosition equals closingCash minus openingCash. A remainder is reported as Other cash movements."
+                        "description": "Indirect cash flow for the period (same date rules as P&L). operating.netProfit from sales less expenses; adjustments include depreciation and working-capital changes from the ledger; investing/financing from cash journals against fixed assets, loans, and equity. netChangeInCash = closingCash - openingCash."
                       }
                     },
                     {
@@ -6662,10 +6676,10 @@
                         ],
                         "body": {
                           "mode": "raw",
-                          "raw": "{\n  \"baselinePeriod\": \"{{plYear}}\",\n  \"adjustments\": [\n    { \"lineItem\": \"Revenue\", \"changeType\": \"percentage\", \"value\": 10 },\n    { \"lineItem\": \"Cost of Sales\", \"changeType\": \"absolute\", \"value\": -50000 }\n  ]\n}"
+                          "raw": "{\n  \"baselinePeriod\": \"{{plYear}}\",\n  \"adjustments\": [\n    { \"lineItem\": \"Revenue\", \"changeType\": \"percentage\", \"value\": 10 },\n    { \"lineItem\": \"Salaries\", \"changeType\": \"absolute\", \"value\": -500000 }\n  ]\n}"
                         },
                         "url": "{{baseUrl}}/api/v{{apiVersion}}/enterprise/clients/{{clientId}}/financials/profitability/simulate",
-                        "description": "lineItem: Revenue, Cost of Sales, Operating Expenses, Depreciation & Amortisation, Interest, Tax. changeType: percentage or absolute. Cost of sales is expenses with expenseType COGS. Operating expenses are expenseType OPEX. Interest is ledger account 7110. Depreciation is ledger accounts 6240 and 6250."
+                        "description": "lineItem: Revenue, Cost of Sales, Salaries, Operating Expenses, Depreciation & Amortisation, Interest, Tax. changeType: percentage or absolute. Cost of sales is expenseType COGS. Salaries are ledger 6110/6120. Operating Expenses are expenseType OPEX minus salaries. Interest is ledger 7110. Depreciation is ledger 6240/6250."
                       }
                     },
                     {
@@ -7661,6 +7675,44 @@
                       }
                     }
                   ]
+                },
+                {
+                  "name": "Transaction detail",
+                  "description": "Single transaction drawer tabs. transactionId is sale-{uuid} or expense-{uuid} from the pipeline list.",
+                  "item": [
+                    {
+                      "name": "Get transaction",
+                      "request": {
+                        "method": "GET",
+                        "url": "{{baseUrl}}/api/v{{apiVersion}}/enterprise/clients/{{clientId}}/transactions/{{transactionId}}",
+                        "description": "Full detail for one pipeline transaction (sale or expense), including pipelineStage and evidenceMatched."
+                      }
+                    },
+                    {
+                      "name": "Get transaction comments",
+                      "request": {
+                        "method": "GET",
+                        "url": "{{baseUrl}}/api/v{{apiVersion}}/enterprise/clients/{{clientId}}/transactions/{{transactionId}}/comments",
+                        "description": "Returns data as an array of { id, author, text, createdAt }. Empty array when none."
+                      }
+                    },
+                    {
+                      "name": "Get transaction evidence",
+                      "request": {
+                        "method": "GET",
+                        "url": "{{baseUrl}}/api/v{{apiVersion}}/enterprise/clients/{{clientId}}/transactions/{{transactionId}}/evidence",
+                        "description": "Returns data as an array of { id, fileName, fileUrl, uploadedAt, uploadedBy } from the Evidence Vault and linked sale/expense documents."
+                      }
+                    },
+                    {
+                      "name": "Get transaction audit log",
+                      "request": {
+                        "method": "GET",
+                        "url": "{{baseUrl}}/api/v{{apiVersion}}/enterprise/clients/{{clientId}}/transactions/{{transactionId}}/audit-log",
+                        "description": "Returns data as an array of { id, action, actor, before, after, createdAt }. Includes pipeline stage and matching audit-trail events."
+                      }
+                    }
+                  ]
                 }
               ]
             }
@@ -7814,7 +7866,7 @@
                   "request": {
                     "method": "GET",
                     "url": "{{baseUrl}}/api/v{{apiVersion}}/enterprise/audit-trail?clientId={{clientId}}&type=&highRisk=&page=1&limit=50&search=",
-                    "description": "Deleted/reset events. Omit clientId for all consultant clients. Filters: type=deleted|reset, highRisk=true, search."
+                    "description": "Global enterprise audit trail. Query: clientId, type, highRisk, search, page, limit. Response: entries[], total, page, totalPages (also items + pagination for compatibility)."
                   },
                   "event": [
                     {
@@ -7925,7 +7977,7 @@
                   "request": {
                     "method": "GET",
                     "url": "{{baseUrl}}/api/v{{apiVersion}}/enterprise/tax-optimizer/poll?clientId={{clientId}}&jobId={{taxOptimizeJobId}}",
-                    "description": "status is pending, running, completed, or failed. When completed, result is the snapshot plus analysisComplete true. strategies are only those with a computed saving (MSME exemption). There is no percentage split of a guessed saving."
+                    "description": "status is pending, running, complete, or failed. When complete, result is the snapshot plus analysisComplete true. strategies are only those with a computed saving (MSME exemption)."
                   }
                 }
               ]

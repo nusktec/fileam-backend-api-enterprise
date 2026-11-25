@@ -627,12 +627,26 @@ export const enterpriseFinancialsService = {
     year?: number,
     month?: number,
     linkedUserId?: string,
+    range?: {
+      dateFrom?: string;
+      dateTo?: string;
+      preset?: string;
+    },
   ) {
-    const y = year ?? new Date().getFullYear();
-    const m = month ?? new Date().getMonth() + 1;
-    const lastDay = new Date(Date.UTC(y, m, 0)).getUTCDate();
-    const asOfDate = new Date(Date.UTC(y, m - 1, lastDay));
-    const asOf = `${y}-${String(m).padStart(2, "0")}-${String(lastDay).padStart(2, "0")}`;
+    const { end, periodMonth } = resolvePlDateRange({
+      year,
+      month,
+      dateFrom: range?.dateFrom,
+      dateTo: range?.dateTo,
+      preset: range?.preset,
+      linkedClientContext: Boolean(linkedUserId),
+    });
+    const asOfDate = new Date(
+      Date.UTC(end.getFullYear(), end.getMonth(), end.getDate()),
+    );
+    const asOf = `${asOfDate.getUTCFullYear()}-${String(asOfDate.getUTCMonth() + 1).padStart(2, "0")}-${String(asOfDate.getUTCDate()).padStart(2, "0")}`;
+    const y = asOfDate.getUTCFullYear();
+    const m = periodMonth ?? asOfDate.getUTCMonth() + 1;
 
     if (!linkedUserId) {
       const company = await prisma.company.findUnique({
@@ -647,7 +661,7 @@ export const enterpriseFinancialsService = {
       asOfDate,
     );
     return {
-      period: { year: y, month: month ?? undefined },
+      period: { year: y, month: m },
       asOf,
       ...balances,
       taxgptInsights: [
