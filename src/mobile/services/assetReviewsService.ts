@@ -1,6 +1,10 @@
 import { Prisma } from "@prisma/client";
 import { prisma } from "../../config/database";
 import {
+  clientDisplayName,
+  notifyConsultant,
+} from "../../enterprise/features/services/notificationService";
+import {
   ASSET_HISTORY_ACTION_TYPES,
   ASSET_STATUS,
   CONSULTANT_REVIEW_STATUS,
@@ -302,6 +306,18 @@ export const assetReviewsService = {
         },
       });
       return row;
+    });
+
+    const clientName = await clientDisplayName(userId);
+    await notifyConsultant({
+      consultantUserId: consultant.id,
+      type: "asset_review",
+      title: "Asset assigned for review",
+      body: `${clientName} assigned ${updated.assetName} for professional review.`,
+      clientId: userId,
+      clientName,
+      actionUrl: `/clients/${userId}/assets`,
+      dedupeKey: `asset_review:${asset.id}:${consultant.id}:${updated.updatedAt.getTime()}`,
     });
 
     return {

@@ -4,6 +4,7 @@ import { RandomAscii } from "../../utils/tools";
 import { sendConsultantIncomingClientRequestEmail } from "../../services/emailService";
 import { invitationFieldsForMobile } from "../../utils/invitationPresenter";
 import { consultantRequestService } from "../../services/consultantRequestService";
+import { notifyConsultant } from "../../enterprise/features/services/notificationService";
 
 export interface ConsultantListItem {
   id: string;
@@ -196,6 +197,17 @@ export async function requestConsultantConnection(
     `${consultant.firstName} ${consultant.lastName}`.trim() ||
     consultant.organizationName ||
     consultant.email;
+
+  await notifyConsultant({
+    consultantUserId,
+    type: "client_request_received",
+    title: "New client request",
+    body: `${clientDisplayName} has requested you as their consultant. Accept or decline the request.`,
+    clientId: clientUserId,
+    clientName: clientDisplayName,
+    actionUrl: "/client-requests",
+    dedupeKey: `client_request_received:${invitation.id}`,
+  });
 
   const emailResult = await sendConsultantIncomingClientRequestEmail(
     consultant.email,

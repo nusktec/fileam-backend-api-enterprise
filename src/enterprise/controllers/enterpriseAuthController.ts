@@ -9,6 +9,8 @@ import {
   generateRefreshToken,
   saveRefreshToken,
   revokeRefreshToken,
+  verifyTokenIgnoringExpiry,
+  endSession,
 } from "../../utils/jwt";
 import { authService } from "../../mobile/services/authService";
 import { userService } from "../../mobile/services/userService";
@@ -119,6 +121,47 @@ export const login = async (req: Request, res: Response): Promise<void> => {
       .status(HttpStatusCode.INTERNAL_SERVER_ERROR)
       .json(outJson(false, "Server error", null));
   }
+};
+
+const LOGOUT_TIMEOUT_MS = 2500;
+
+/**
+ * POST /enterprise/auth/logout — ends the caller's session on the server.
+ * Always answers 200: an expired, malformed, or unknown token is already a
+ * dead session, and the client clears local storage regardless. Server work
+ * is capped so the request never hangs.
+ */
+export const logout = async (req: Request, res: Response): Promise<void> => {
+  const work = async () => {
+    const bearer = req.header("Authorization")?.replace("Bearer ", "").trim();
+    if (!bearer) return;
+    let decoded;
+    try {
+      decoded = verifyTokenIgnoringExpiry(bearer);
+    } catch {
+      return;
+    }
+    if (!decoded?.userId || (decoded.type && decoded.type !== "access")) return;
+    if (decoded.sid) {
+      await endSession(decoded.userId, decoded.sid);
+    }
+    const refresh = req.body?.refreshToken;
+    if (typeof refresh === "string" && refresh.trim()) {
+      await revokeRefreshToken(refresh.trim(), decoded.userId);
+    }
+  };
+
+  try {
+    await Promise.race([
+      work(),
+      new Promise<void>((resolve) => setTimeout(resolve, LOGOUT_TIMEOUT_MS)),
+    ]);
+  } catch {
+    /* session is dead either way */
+  }
+  res
+    .status(HttpStatusCode.OK)
+    .json(outJson(true, "Logged out successfully", null));
 };
 
 export const refreshToken = async (

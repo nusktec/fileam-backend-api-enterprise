@@ -2,7 +2,7 @@ import { Response, NextFunction } from "express";
 import { outJson } from "../../utils/renders";
 import { HttpStatusCode } from "../../interfaces/system";
 import { IRequest } from "../../interfaces/CustomRequest";
-import { verifyToken } from "../../utils/jwt";
+import { isSessionRevoked, verifyToken } from "../../utils/jwt";
 import { prisma } from "../../config/database";
 
 interface AuthOptions {
@@ -32,6 +32,13 @@ const authHandler = ({ roles = [], permissions = [] }: AuthOptions = {}) => {
         res
           .status(HttpStatusCode.FORBIDDEN)
           .json(outJson(false, "Invalid token type. Access token required."));
+        return;
+      }
+
+      if (decoded.sid && (await isSessionRevoked(decoded.sid))) {
+        res
+          .status(HttpStatusCode.UNAUTHORIZED)
+          .json(outJson(false, "Session has ended. Please log in again."));
         return;
       }
 

@@ -401,6 +401,14 @@
       "key": "transactionId",
       "value": "sale-",
       "description": "Pipeline transaction id (sale-{uuid} or expense-{uuid})"
+    },
+    {
+      "key": "notificationId",
+      "value": ""
+    },
+    {
+      "key": "adjustmentId",
+      "value": ""
     }
   ],
   "event": [
@@ -6036,6 +6044,24 @@
                 "url": "{{baseUrl}}/api/v{{apiVersion}}/enterprise/auth/sessions/{{sessionId}}",
                 "description": "Rejects revoking the current session."
               }
+            },
+            {
+              "name": "Logout",
+              "request": {
+                "method": "POST",
+                "url": "{{baseUrl}}/api/v{{apiVersion}}/enterprise/auth/logout",
+                "description": "Ends the current session server-side (deletes its refresh token and denylists the access token's session). Always returns 200 \u2014 expired/unknown tokens included \u2014 and responds within ~3s. Optional body field refreshToken also revokes that refresh token.",
+                "header": [
+                  {
+                    "key": "Content-Type",
+                    "value": "application/json"
+                  }
+                ],
+                "body": {
+                  "mode": "raw",
+                  "raw": "{}"
+                }
+              }
             }
           ]
         },
@@ -6166,6 +6192,94 @@
                   "raw": "{\"taxDeadline\":true,\"filingConfirmations\":true,\"weeklySummary\":true}"
                 },
                 "url": "{{baseUrl}}/api/v{{apiVersion}}/enterprise/notification-settings"
+              }
+            },
+            {
+              "name": "Update (PATCH)",
+              "request": {
+                "method": "PATCH",
+                "header": [
+                  {
+                    "key": "Content-Type",
+                    "value": "application/json"
+                  }
+                ],
+                "body": {
+                  "mode": "raw",
+                  "raw": "{\"taxDeadline\":true,\"filingConfirmations\":true,\"weeklySummary\":true}"
+                },
+                "url": "{{baseUrl}}/api/v{{apiVersion}}/enterprise/notification-settings",
+                "description": "Same handler as PUT. The Backend API Specification lists PATCH."
+              }
+            }
+          ]
+        },
+        {
+          "name": "Notifications",
+          "item": [
+            {
+              "name": "List notifications",
+              "request": {
+                "method": "GET",
+                "url": "{{baseUrl}}/api/v{{apiVersion}}/enterprise/notifications?page=1&limit=20&unreadOnly=",
+                "description": "Consultant-scoped, newest first. Returns notifications, unreadCount, total, page, totalPages. Types: filing_due, filing_overdue, client_joined, client_request_received, consultant_revoked, obligation_assigned, sync_alert, amendment_closing, asset_review, payment_confirmed, compliance_alert."
+              },
+              "event": [
+                {
+                  "listen": "test",
+                  "script": {
+                    "type": "text/javascript",
+                    "exec": [
+                      "var j=pm.response.json();",
+                      "var list=(j.data&&j.data.notifications)||[];",
+                      "if(j.status&&list[0]){pm.collectionVariables.set('notificationId', list[0].id);}"
+                    ]
+                  }
+                }
+              ]
+            },
+            {
+              "name": "Unread count",
+              "request": {
+                "method": "GET",
+                "url": "{{baseUrl}}/api/v{{apiVersion}}/enterprise/notifications/unread-count",
+                "description": "Lightweight poll for the bell badge."
+              }
+            },
+            {
+              "name": "Mark one read",
+              "request": {
+                "method": "PATCH",
+                "url": "{{baseUrl}}/api/v{{apiVersion}}/enterprise/notifications/{{notificationId}}/read",
+                "description": "Marks one notification as read. 404 if it is not yours.",
+                "header": [
+                  {
+                    "key": "Content-Type",
+                    "value": "application/json"
+                  }
+                ],
+                "body": {
+                  "mode": "raw",
+                  "raw": "{}"
+                }
+              }
+            },
+            {
+              "name": "Mark all read",
+              "request": {
+                "method": "PATCH",
+                "url": "{{baseUrl}}/api/v{{apiVersion}}/enterprise/notifications/read-all",
+                "description": "Marks all unread notifications as read; returns updatedCount.",
+                "header": [
+                  {
+                    "key": "Content-Type",
+                    "value": "application/json"
+                  }
+                ],
+                "body": {
+                  "mode": "raw",
+                  "raw": "{}"
+                }
               }
             }
           ]
@@ -7333,6 +7447,32 @@
                         "url": "{{baseUrl}}/api/v{{apiVersion}}/enterprise/clients/{{clientId}}/assets/downloads/{{downloadId}}",
                         "description": "Use download_url id from export/report"
                       }
+                    },
+                    {
+                      "name": "Capital allowance schedule",
+                      "request": {
+                        "method": "GET",
+                        "url": "{{baseUrl}}/api/v{{apiVersion}}/enterprise/clients/{{clientId}}/assets/capital-allowance-schedule?year=2025",
+                        "description": "year required. Returns data:null with message 'No schedule generated for this year' until regenerated. Pools: Motor Vehicle 50%/25%, Office Equipment 50%/25%, Industrial Building 15%/10%, Plant & Machinery 50%/25% (IA/AA)."
+                      }
+                    },
+                    {
+                      "name": "Regenerate capital allowance schedule",
+                      "request": {
+                        "method": "POST",
+                        "url": "{{baseUrl}}/api/v{{apiVersion}}/enterprise/clients/{{clientId}}/assets/capital-allowance-schedule/regenerate",
+                        "description": "Recomputes from approved assets and stores the schedule. 422 if the amendment window is closed (after 31 Dec of year+2) or no qualifying assets.",
+                        "header": [
+                          {
+                            "key": "Content-Type",
+                            "value": "application/json"
+                          }
+                        ],
+                        "body": {
+                          "mode": "raw",
+                          "raw": "{\"year\":2025}"
+                        }
+                      }
                     }
                   ],
                   "description": "Enterprise Asset Management under /enterprise/clients/:clientId/assets.\n\nFacade over mobile Asset + AssetHistory (clientId = linked mobile user).\n\u2022 GET /pending?status=pending|approved|returned\n\u2022 GET /pending/:assetId\n\u2022 POST /:assetId/approve \u2014 classification + useful_life_years + residual_value + depreciation/amortisation_method (do NOT use Expense here)\n\u2022 POST /:assetId/return \u2014 body { reason }\n\u2022 POST /:assetId/expense \u2014 classify as expense (excluded from register)\n\u2022 GET|PATCH /register[/:assetId] \u2014 NBV fields server-computed; PATCH requires reason_for_change\n\u2022 GET /register/export?format=pdf|excel\n\u2022 GET /:assetId/depreciation-schedule\n\u2022 GET /history?asset_id=&event_type=&page=&per_page=\n\u2022 POST /reports/generate \u2014 report_type + format\n\u2022 GET /downloads/:downloadId\nnotification_sent is always false until a push queue exists."
@@ -7713,6 +7853,98 @@
                       }
                     }
                   ]
+                },
+                {
+                  "name": "Tax adjustments",
+                  "item": [
+                    {
+                      "name": "List adjustments",
+                      "request": {
+                        "method": "GET",
+                        "url": "{{baseUrl}}/api/v{{apiVersion}}/enterprise/clients/{{clientId}}/tax-adjustments?taxYear=",
+                        "description": "All adjustments across tax years; optional taxYear filter."
+                      },
+                      "event": [
+                        {
+                          "listen": "test",
+                          "script": {
+                            "type": "text/javascript",
+                            "exec": [
+                              "var j=pm.response.json();",
+                              "var list=(j.data&&j.data.adjustments)||[];",
+                              "if(j.status&&list[0]){pm.collectionVariables.set('adjustmentId', list[0].id);}"
+                            ]
+                          }
+                        }
+                      ]
+                    },
+                    {
+                      "name": "Create adjustment",
+                      "request": {
+                        "method": "POST",
+                        "url": "{{baseUrl}}/api/v{{apiVersion}}/enterprise/clients/{{clientId}}/tax-adjustments",
+                        "description": "Manual adjustment (source manual, status confirmed). 422 if the amendment window for taxYear is closed.",
+                        "header": [
+                          {
+                            "key": "Content-Type",
+                            "value": "application/json"
+                          }
+                        ],
+                        "body": {
+                          "mode": "raw",
+                          "raw": "{\"type\":\"addition\",\"category\":\"Capital Allowance\",\"description\":\"Additional capital allowance on new server equipment\",\"amount\":850000,\"reason\":\"Asset acquired Q4 and missed in initial computation\",\"taxYear\":2025,\"evidenceFileUrl\":\"https://cdn.example.com/evidence.pdf\"}"
+                        }
+                      },
+                      "event": [
+                        {
+                          "listen": "test",
+                          "script": {
+                            "type": "text/javascript",
+                            "exec": [
+                              "var j=pm.response.json();",
+                              "if(j.status&&j.data&&j.data.id){pm.collectionVariables.set('adjustmentId', j.data.id);}"
+                            ]
+                          }
+                        }
+                      ]
+                    },
+                    {
+                      "name": "Confirm suggestion",
+                      "request": {
+                        "method": "POST",
+                        "url": "{{baseUrl}}/api/v{{apiVersion}}/enterprise/clients/{{clientId}}/tax-adjustments/{{adjustmentId}}/confirm",
+                        "description": "Only for source ai_suggestion + status pending. 422 if the amendment window is closed.",
+                        "header": [
+                          {
+                            "key": "Content-Type",
+                            "value": "application/json"
+                          }
+                        ],
+                        "body": {
+                          "mode": "raw",
+                          "raw": "{}"
+                        }
+                      }
+                    },
+                    {
+                      "name": "Mark reviewed",
+                      "request": {
+                        "method": "POST",
+                        "url": "{{baseUrl}}/api/v{{apiVersion}}/enterprise/clients/{{clientId}}/tax-adjustments/review",
+                        "description": "Records the review and completes filing step 4 (Adjustments) on the client's CIT filing(s) for that tax year.",
+                        "header": [
+                          {
+                            "key": "Content-Type",
+                            "value": "application/json"
+                          }
+                        ],
+                        "body": {
+                          "mode": "raw",
+                          "raw": "{\"taxYear\":2025,\"note\":\"All adjustments verified against source documents\"}"
+                        }
+                      }
+                    }
+                  ]
                 }
               ]
             }
@@ -7809,6 +8041,24 @@
                     "body": {
                       "mode": "raw",
                       "raw": "{\"clientId\":\"{{clientId}}\"}"
+                    }
+                  }
+                },
+                {
+                  "name": "Resolve conflict",
+                  "request": {
+                    "method": "POST",
+                    "url": "{{baseUrl}}/api/v{{apiVersion}}/enterprise/sync/conflicts/{{syncConflictId}}/resolve",
+                    "description": "resolution: merge (keep both sides, flag duplicates for review) | keep_enterprise (discard mobile update). 403 if the conflict is outside the consultant's client scope; 404 if it no longer exists / already resolved.",
+                    "header": [
+                      {
+                        "key": "Content-Type",
+                        "value": "application/json"
+                      }
+                    ],
+                    "body": {
+                      "mode": "raw",
+                      "raw": "{\"resolution\":\"merge\",\"clientId\":\"{{clientId}}\"}"
                     }
                   }
                 }

@@ -7,6 +7,7 @@ import {
   RECORD_TYPES,
 } from "../constants";
 import { featuresAuditTrailService } from "./auditTrailService";
+import { notifyClientConsultants } from "./notificationService";
 
 async function clientDisplayName(clientUserId: string): Promise<string> {
   const [user, business, company] = await Promise.all([
@@ -128,7 +129,7 @@ export async function onMobileClassificationEdit(input: {
       if (!hasActivity) return;
     }
 
-    await prisma.enterpriseSyncConflict.create({
+    const conflict = await prisma.enterpriseSyncConflict.create({
       data: {
         clientUserId: input.clientUserId,
         module: input.module,
@@ -139,6 +140,14 @@ export async function onMobileClassificationEdit(input: {
         status: "unresolved",
       },
     });
+
+    await notifyClientConsultants(input.clientUserId, (clientName) => ({
+      type: "sync_alert",
+      title: "Sync conflict detected",
+      body: `${clientName} — mobile edit created a ${input.fieldLabel} classification conflict.`,
+      actionUrl: `/clients/${input.clientUserId}/financials`,
+      dedupeKeyPrefix: `sync_alert:${conflict.id}`,
+    }));
 
     await prisma.enterpriseSyncActivity.create({
       data: {

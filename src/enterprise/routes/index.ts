@@ -86,6 +86,11 @@ router.put(
   authenticate(),
   updateNotificationSettings,
 );
+router.patch(
+  "/notification-settings",
+  authenticate(),
+  updateNotificationSettings,
+);
 
 router.get(
   "/dashboard",

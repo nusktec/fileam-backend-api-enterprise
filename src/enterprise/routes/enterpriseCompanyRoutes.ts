@@ -23,6 +23,12 @@ import {
   getTransactionEvidence,
   getTransactionAuditLog,
 } from "../controllers/transactionDetailController";
+import {
+  listTaxAdjustments,
+  createTaxAdjustment,
+  confirmTaxAdjustment,
+  reviewTaxAdjustments,
+} from "../controllers/taxAdjustmentsController";
 import { enterpriseValidations } from "../../middlewares/validations/enterpriseValidation";
 
 const router = express.Router({ mergeParams: true });
@@ -59,6 +65,11 @@ router.get(
   "/transactions/:transactionId/audit-log",
   getTransactionAuditLog,
 );
+
+router.get("/tax-adjustments", listTaxAdjustments);
+router.post("/tax-adjustments", createTaxAdjustment);
+router.post("/tax-adjustments/review", reviewTaxAdjustments);
+router.post("/tax-adjustments/:adjId/confirm", confirmTaxAdjustment);
 
 router.use("/business-profile", enterpriseBusinessProfileRoutes);
 router.use("/", enterpriseTaxComputationRoutes);

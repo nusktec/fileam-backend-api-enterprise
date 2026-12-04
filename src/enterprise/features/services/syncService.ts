@@ -1,6 +1,12 @@
 import { prisma } from "../../../config/database";
+import { HttpReplyError } from "../../../utils/httpReplyError";
+import { HttpStatusCode } from "../../../interfaces/system";
+import { canAccessClient } from "../../services/enterpriseManagedEntitiesService";
 import { PIPELINE_STAGES, RECORD_TYPES } from "../constants";
 import { parsePositiveInt } from "../utils";
+
+const SYNC_RESOLUTIONS = ["merge", "keep_enterprise"] as const;
+type SyncResolution = (typeof SYNC_RESOLUTIONS)[number];
 
 function startOfUtcDay(d = new Date()): Date {
   return new Date(Date.UTC(d.getUTCFullYear(), d.getUTCMonth(), d.getUTCDate()));
@@ -158,6 +164,83 @@ export const featuresSyncService = {
         enterpriseValue: r.enterpriseValue,
         status: r.status,
       })),
+    };
+  },
+
+  /**
+   * Resolves one conflict. 404 when it does not exist or is already resolved;
+   * 403 when it belongs to a client outside the consultant's scope.
+   * merge: keeps both sides and logs that duplicates need review.
+   * keep_enterprise: discards the mobile update and keeps the ledger entry.
+   */
+  async resolveConflict(
+    consultantUserId: string,
+    conflictId: string,
+    resolutionRaw: unknown,
+    bodyClientId?: string,
+  ) {
+    const resolution = String(resolutionRaw ?? "").trim();
+    if (!SYNC_RESOLUTIONS.includes(resolution as SyncResolution)) {
+      throw new HttpReplyError(
+        HttpStatusCode.BAD_REQUEST,
+        "resolution must be merge or keep_enterprise",
+      );
+    }
+
+    const row = await prisma.enterpriseSyncConflict.findUnique({
+      where: { id: conflictId },
+    });
+    if (!row) {
+      throw new HttpReplyError(HttpStatusCode.NOT_FOUND, "Conflict not found");
+    }
+
+    const access = await canAccessClient(consultantUserId, row.clientUserId);
+    if (
+      !access.allowed ||
+      (bodyClientId && bodyClientId.trim() !== row.clientUserId)
+    ) {
+      throw new HttpReplyError(
+        HttpStatusCode.FORBIDDEN,
+        "Conflict is outside your client scope",
+      );
+    }
+    if (row.status !== "unresolved") {
+      throw new HttpReplyError(
+        HttpStatusCode.NOT_FOUND,
+        "Conflict has already been resolved",
+      );
+    }
+
+    const resolvedAt = new Date();
+    const claimed = await prisma.enterpriseSyncConflict.updateMany({
+      where: { id: row.id, status: "unresolved" },
+      data: { status: "resolved", resolution, resolvedAt },
+    });
+    if (claimed.count === 0) {
+      throw new HttpReplyError(
+        HttpStatusCode.NOT_FOUND,
+        "Conflict has already been resolved",
+      );
+    }
+
+    await prisma.enterpriseSyncActivity.create({
+      data: {
+        clientUserId: row.clientUserId,
+        module: row.module,
+        description:
+          resolution === "merge"
+            ? `Conflict merged on ${row.recordId}; duplicates flagged for review`
+            : `Conflict on ${row.recordId} resolved; enterprise entry kept`,
+        recordCount: 1,
+        hasConflict: resolution === "merge",
+        badge: resolution === "merge" ? "Review duplicates" : "Resolved",
+      },
+    });
+
+    return {
+      conflictId: row.id,
+      resolution,
+      resolvedAt: resolvedAt.toISOString(),
     };
   },
 

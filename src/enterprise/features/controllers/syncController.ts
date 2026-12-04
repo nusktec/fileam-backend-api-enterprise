@@ -50,6 +50,23 @@ export async function getSyncConflicts(
   }
 }
 
+export async function postResolveSyncConflict(
+  req: IRequest,
+  res: Response,
+): Promise<void> {
+  try {
+    const data = await featuresSyncService.resolveConflict(
+      req.user!.id,
+      String(req.params.conflictId),
+      req.body?.resolution,
+      req.body?.clientId ? String(req.body.clientId) : undefined,
+    );
+    sendResult(res, "Conflict resolved", data);
+  } catch (error) {
+    handle(res, error, "Failed to resolve conflict");
+  }
+}
+
 export async function postSyncPull(req: IRequest, res: Response): Promise<void> {
   try {
     const data = await featuresSyncService.pull(req.linkedUserId!);

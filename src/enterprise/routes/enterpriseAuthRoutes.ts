@@ -1,6 +1,7 @@
 import express from "express";
 import {
   login,
+  logout,
   refreshToken,
   forgotPassword,
   resetPassword,
@@ -15,6 +16,7 @@ const router = express.Router();
 
 router.post("/login", validations.validateLoginRequest, login);
 router.post("/refresh", validations.validateRefreshTokenRequest, refreshToken);
+router.post("/logout", logout);
 router.post(
   "/forgot-password",
   validations.validateForgotPasswordRequest,

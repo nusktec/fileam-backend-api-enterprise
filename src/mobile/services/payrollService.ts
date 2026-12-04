@@ -2,6 +2,10 @@ import { Decimal } from "@prisma/client/runtime/library";
 import PDFDocument from "pdfkit";
 import { prisma } from "../../config/database";
 import {
+  clientDisplayName,
+  notifyConsultant,
+} from "../../enterprise/features/services/notificationService";
+import {
   NHF_RATE,
   PAYE_DUE_DAY,
   PENSION_EMPLOYEE_RATE,
@@ -686,6 +690,17 @@ export const payrollService = {
     const updated = await prisma.payrollObligation.update({
       where: { id: row.id },
       data: { assignedConsultantId: consultantId },
+    });
+    const clientName = await clientDisplayName(userId);
+    await notifyConsultant({
+      consultantUserId: consultantId,
+      type: "obligation_assigned",
+      title: `${type} obligation assigned`,
+      body: `${clientName} delegated their ${type} obligation for ${key} to you.`,
+      clientId: userId,
+      clientName,
+      actionUrl: `/clients/${userId}/payroll`,
+      dedupeKey: `obligation_assigned:${row.id}:${consultantId}`,
     });
     return {
       type,

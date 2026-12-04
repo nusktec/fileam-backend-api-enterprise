@@ -2,6 +2,10 @@ import bcrypt from "bcryptjs";
 import { Decimal } from "@prisma/client/runtime/library";
 import { prisma } from "../../config/database";
 import {
+  clientDisplayName,
+  notifyConsultant,
+} from "../../enterprise/features/services/notificationService";
+import {
   normalizeSolopreneurRegistration,
   normalizeTaxPersona,
 } from "../../constants/taxPersona";
@@ -609,6 +613,18 @@ export const userService = {
         },
       }),
     ]);
+
+    const clientName = await clientDisplayName(userId);
+    await notifyConsultant({
+      consultantUserId: conn.consultantUserId,
+      type: "consultant_revoked",
+      title: "Client access revoked",
+      body: `${clientName} removed you as their consultant. You no longer have access to their account.`,
+      clientId: userId,
+      clientName,
+      actionUrl: "/clients",
+      dedupeKey: `consultant_revoked:${conn.id}`,
+    });
     return true;
   },
 };

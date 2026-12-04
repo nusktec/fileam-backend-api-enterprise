@@ -1,0 +1,77 @@
+/** Pending enterprise endpoints: logout denylist, notifications, capital allowances, tax adjustments. */
+
+/** Access-token sessions ended by POST /enterprise/auth/logout. */
+model RevokedSession {
+  sid       String   @id
+  userId    String   @map("user_id")
+  expiresAt DateTime @map("expires_at")
+  createdAt DateTime @default(now()) @map("created_at")
+
+  @@index([expiresAt])
+  @@map("revoked_sessions")
+}
+
+model EnterpriseNotification {
+  id               String    @id @default(uuid())
+  consultantUserId String    @map("consultant_user_id")
+  type             String
+  title            String
+  body             String
+  clientId         String?   @map("client_id")
+  clientName       String?   @map("client_name")
+  read             Boolean   @default(false)
+  readAt           DateTime? @map("read_at")
+  actionUrl        String?   @map("action_url")
+  /** Prevents duplicate generation of the same event (cron runs, retries). */
+  dedupeKey        String?   @unique @map("dedupe_key")
+  createdAt        DateTime  @default(now()) @map("created_at")
+
+  @@index([consultantUserId, read, createdAt])
+  @@map("enterprise_notifications")
+}
+
+model CapitalAllowanceSchedule {
+  id            String   @id @default(uuid())
+  clientUserId  String   @map("client_user_id")
+  taxYear       Int      @map("tax_year")
+  payload       Json
+  regeneratedAt DateTime @map("regenerated_at")
+
+  @@unique([clientUserId, taxYear])
+  @@map("capital_allowance_schedules")
+}
+
+model TaxAdjustment {
+  id              String   @id @default(uuid())
+  clientUserId    String   @map("client_user_id")
+  /** addition | deduction */
+  type            String
+  category        String
+  description     String
+  amount          Decimal  @db.Decimal(14, 2)
+  reason          String
+  taxYear         Int      @map("tax_year")
+  /** manual | ai_suggestion */
+  source          String   @default("manual")
+  /** confirmed | pending */
+  status          String   @default("confirmed")
+  evidenceFileUrl String?  @map("evidence_file_url")
+  createdBy       String   @map("created_by")
+  createdAt       DateTime @default(now()) @map("created_at")
+  updatedAt       DateTime @updatedAt @map("updated_at")
+
+  @@index([clientUserId, taxYear])
+  @@map("tax_adjustments")
+}
+
+model TaxAdjustmentReview {
+  id           String   @id @default(uuid())
+  clientUserId String   @map("client_user_id")
+  taxYear      Int      @map("tax_year")
+  note         String?
+  reviewedBy   String   @map("reviewed_by")
+  reviewedAt   DateTime @map("reviewed_at")
+
+  @@unique([clientUserId, taxYear])
+  @@map("tax_adjustment_reviews")
+}

@@ -16,7 +16,18 @@ import {
   downloadAssetFile,
 } from "../controllers/enterpriseAssetsController";
 
+import {
+  getCapitalAllowanceSchedule,
+  regenerateCapitalAllowanceSchedule,
+} from "../controllers/capitalAllowanceScheduleController";
+
 const router = express.Router({ mergeParams: true });
+
+router.get("/capital-allowance-schedule", getCapitalAllowanceSchedule);
+router.post(
+  "/capital-allowance-schedule/regenerate",
+  regenerateCapitalAllowanceSchedule,
+);
 
 router.get("/pending", listPendingAssets);
 router.get("/pending/:assetId", getPendingAsset);

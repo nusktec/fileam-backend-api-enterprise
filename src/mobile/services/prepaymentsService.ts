@@ -1,5 +1,9 @@
 import { Decimal } from "@prisma/client/runtime/library";
 import { prisma } from "../../config/database";
+import {
+  clientDisplayName,
+  notifyConsultant,
+} from "../../enterprise/features/services/notificationService";
 import { isValidPrepaymentFrequency } from "../../constants/prepayment";
 import { SALE_STATUS } from "../../constants/salePaymentRules";
 import { nextDisplayCode } from "../../utils/codeGenerator";
@@ -562,6 +566,18 @@ export const prepaymentsService = {
           data.consultantName?.trim() ||
           `${consultant.firstName} ${consultant.lastName}`.trim(),
       },
+    });
+
+    const clientName = await clientDisplayName(userId);
+    await notifyConsultant({
+      consultantUserId: consultant.id,
+      type: "obligation_assigned",
+      title: "Prepayment assigned",
+      body: `${clientName} delegated a prepayment to you for handling.`,
+      clientId: userId,
+      clientName,
+      actionUrl: `/clients/${userId}/prepayments`,
+      dedupeKey: `obligation_assigned:prepayment:${row.id}:${consultant.id}`,
     });
 
     return mapListItem(updated);

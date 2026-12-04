@@ -65,6 +65,46 @@ export const saveRefreshToken = async (
   return { id: row.id };
 };
 
+/** Same signature check as verifyToken, but accepts an expired token. */
+export const verifyTokenIgnoringExpiry = (token: string): TokenPayload => {
+  return jwt.verify(token, process.env.JWT_SECRET!, {
+    ignoreExpiration: true,
+  }) as TokenPayload;
+};
+
+/** Access tokens live 1 day (see generateAccessToken). */
+const ACCESS_TOKEN_TTL_MS = 24 * 60 * 60 * 1000;
+
+/**
+ * Ends a session on the server: deletes its refresh token and denylists the
+ * session id so access tokens carrying that `sid` stop working immediately.
+ */
+export const endSession = async (
+  userId: string,
+  sessionId: string,
+): Promise<void> => {
+  await prisma.token.deleteMany({
+    where: { id: sessionId, userId, type: "refresh" },
+  });
+  const expiresAt = new Date(Date.now() + ACCESS_TOKEN_TTL_MS);
+  await prisma.revokedSession.upsert({
+    where: { sid: sessionId },
+    create: { sid: sessionId, userId, expiresAt },
+    update: { expiresAt },
+  });
+  await prisma.revokedSession.deleteMany({
+    where: { expiresAt: { lt: new Date() } },
+  });
+};
+
+export const isSessionRevoked = async (sessionId: string): Promise<boolean> => {
+  const row = await prisma.revokedSession.findUnique({
+    where: { sid: sessionId },
+    select: { sid: true },
+  });
+  return Boolean(row);
+};
+
 export const revokeRefreshToken = async (
   refreshToken: string,
   userId: string,

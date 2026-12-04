@@ -1,5 +1,6 @@
 import { prisma } from "../config/database";
 import { sendEmail } from "./emailService";
+import { notifyConsultant } from "../enterprise/features/services/notificationService";
 import {
   invitationFieldsForMobile,
   parseInvitationDirectionFilter,
@@ -204,6 +205,17 @@ export const consultantRequestService = {
         data: { status: "accepted" },
       }),
     ]);
+
+    await notifyConsultant({
+      consultantUserId: inv.consultantUserId,
+      type: "client_joined",
+      title: `${clientCompanyName} joined`,
+      body: `${clientCompanyName} accepted your management invitation.`,
+      clientId: targetUserId,
+      clientName: clientCompanyName,
+      actionUrl: `/clients/${targetUserId}`,
+      dedupeKey: `client_joined:${inv.id}`,
+    });
 
     const consultantUser = await prisma.user.findUnique({
       where: { id: inv.consultantUserId },

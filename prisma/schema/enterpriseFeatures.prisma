@@ -50,6 +50,8 @@ model EnterpriseSyncConflict {
   mobileValue     String    @map("mobile_value")
   enterpriseValue String    @map("enterprise_value")
   status          String    @default("unresolved")
+  /** merge | keep_enterprise — set when resolved */
+  resolution      String?
   createdAt       DateTime  @default(now()) @map("created_at")
   resolvedAt      DateTime? @map("resolved_at")
 

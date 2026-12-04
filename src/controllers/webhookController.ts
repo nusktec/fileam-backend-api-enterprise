@@ -2,6 +2,8 @@ import { Response } from "express";
 import { outJson } from "../utils/renders";
 import { HttpStatusCode } from "../interfaces/system";
 import { Request } from "express";
+import { prisma } from "../config/database";
+import { notifyClientConsultants } from "../enterprise/features/services/notificationService";
 import { paymentRecordsService } from "../mobile/services/paymentRecordsService";
 import type { PaymentMethod } from "../constants/taxPayable";
 
@@ -85,6 +87,27 @@ export const paymentWebhook = async (
       .status(HttpStatusCode.NOT_FOUND)
       .json(outJson(false, "Tax payable not found", null));
     return;
+  }
+
+  if (record && (status === "success" || status === "completed")) {
+    try {
+      const filing = await prisma.taxPayable.findUnique({
+        where: { id: taxPayableId },
+        select: { taxType: true, periodYear: true, periodMonth: true },
+      });
+      if (filing) {
+        const amount = Number(amountPaid);
+        await notifyClientConsultants(userId, (clientName) => ({
+          type: "payment_confirmed",
+          title: `${filing.taxType} payment confirmed`,
+          body: `${clientName} — ${filing.taxType} payment of ₦${amount.toLocaleString("en-NG")} for ${filing.periodYear} was confirmed by the payment gateway.`,
+          actionUrl: `/clients/${userId}/filings`,
+          dedupeKeyPrefix: `payment_confirmed:${externalReference || record.id}`,
+        }));
+      }
+    } catch {
+      /* notification must not affect the webhook response */
+    }
   }
 
   res

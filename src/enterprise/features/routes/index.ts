@@ -11,7 +11,14 @@ import {
   getSyncActivity,
   getSyncConflicts,
   postSyncPull,
+  postResolveSyncConflict,
 } from "../controllers/syncController";
+import {
+  listNotifications,
+  getUnreadNotificationCount,
+  markNotificationRead,
+  markAllNotificationsRead,
+} from "../controllers/notificationsController";
 import {
   listTransactions,
   patchTransactionStage,
@@ -51,6 +58,21 @@ router.get("/sync/status", ...withClient, getSyncStatus);
 router.get("/sync/activity", ...withClient, getSyncActivity);
 router.get("/sync/conflicts", ...withClient, getSyncConflicts);
 router.post("/sync/pull", ...withClient, postSyncPull);
+router.post(
+  "/sync/conflicts/:conflictId/resolve",
+  ...auth,
+  postResolveSyncConflict,
+);
+
+/** Consultant notifications (bell) */
+router.get("/notifications", ...auth, listNotifications);
+router.get("/notifications/unread-count", ...auth, getUnreadNotificationCount);
+router.patch("/notifications/read-all", ...auth, markAllNotificationsRead);
+router.patch(
+  "/notifications/:notificationId/read",
+  ...auth,
+  markNotificationRead,
+);
 
 /** Transaction pipeline */
 router.get("/transactions", ...withClient, listTransactions);

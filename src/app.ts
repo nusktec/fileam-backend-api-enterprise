@@ -1,5 +1,6 @@
 import "./config/env";
 import path from "path";
+import { startNotificationScheduler } from "./enterprise/features/services/notificationJobs";
 import "express-async-errors";
 import cors from "cors";
 import cookieParser from "cookie-parser";
@@ -148,6 +149,7 @@ async function startServer() {
     server.listen(PORT, () => {
       console.log(`Server running on port ${PORT}`);
       console.log(`Allowed origins:`, Array.from(allowedOriginsSet));
+      startNotificationScheduler();
     });
   } catch (error) {
     console.error("Error starting server:", error);
