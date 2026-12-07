@@ -12,19 +12,35 @@ function decimalToNumber(d: Decimal | null | undefined): number {
   return Number(d);
 }
 
+export const CLIENT_TRANSACTION_STAGES = [
+  "imported",
+  "reviewed",
+  "adjusted",
+  "finalized",
+] as const;
+export type ClientTransactionStage = (typeof CLIENT_TRANSACTION_STAGES)[number];
+
+export type ClientTransactionSortBy = "date" | "amount" | "counterparty";
+
 export async function getClientTransactions(
   userId: string,
   opts?: {
     limit?: number;
     page?: number;
     sortOrder?: "asc" | "desc";
+    sortBy?: ClientTransactionSortBy;
     dateFrom?: Date;
     dateTo?: Date;
+    /** Case-insensitive match on description, counterparty, category. */
+    q?: string;
+    type?: "income" | "expense";
+    stage?: ClientTransactionStage;
   },
 ) {
   const limit = opts?.limit ?? 10;
   const page = opts?.page ?? 1;
   const order = opts?.sortOrder === "asc" ? "asc" : "desc";
+  const sortBy: ClientTransactionSortBy = opts?.sortBy ?? "date";
 
   const saleWhere: { userId: string; saleDate?: { gte?: Date; lte?: Date } } = {
     userId,
@@ -42,12 +58,10 @@ export async function getClientTransactions(
   const [sales, expenses, pipelineRows] = await Promise.all([
     prisma.sale.findMany({
       where: saleWhere,
-      orderBy: [{ saleDate: order }, { createdAt: order }],
       include: { createdBy: { select: { id: true, firstName: true, lastName: true } } },
     }),
     prisma.expense.findMany({
       where: expenseWhere,
-      orderBy: [{ expenseDate: order }, { createdAt: order }],
       include: { createdBy: { select: { id: true, firstName: true, lastName: true } } },
     }),
     prisma.enterprisePipelineStage.findMany({
@@ -60,47 +74,121 @@ export async function getClientTransactions(
     pipelineRows.map((r) => [`${r.recordType}:${r.recordId}`, r.pipelineStage]),
   );
 
-  const items = [
-    ...sales.map((s) => ({
-      id: `sale-${s.id}`,
-      date: s.saleDate,
-      description: `Invoice ${s.invoiceNumber}${s.customerName ? ` - ${s.customerName}` : ""}`,
-      amount: decimalToNumber(s.totalAmount),
-      status: s.status,
-      type: "income",
-      pipelineStage: stageByKey.get(`sale:${s.id}`) ?? "IMPORTED",
-      customerName: s.customerName ?? null,
-      customerId: s.customerId ?? null,
-      createdById: s.createdById ?? s.userId,
-      createdBy: s.createdBy
-        ? { id: s.createdBy.id, name: `${s.createdBy.firstName} ${s.createdBy.lastName}`.trim() }
-        : null,
-    })),
-    ...expenses.map((e) => ({
-      id: `expense-${e.id}`,
-      date: e.expenseDate,
-      description: `${e.category}: ${e.description}`,
-      amount: -decimalToNumber(e.totalAmount),
-      status: "Recorded",
-      type: "expense",
-      pipelineStage: stageByKey.get(`expense:${e.id}`) ?? "IMPORTED",
-      supplierName: e.supplierName ?? null,
-      supplierId: e.supplierId ?? null,
-      createdById: e.createdById ?? e.userId,
-      createdBy: e.createdBy
-        ? { id: e.createdBy.id, name: `${e.createdBy.firstName} ${e.createdBy.lastName}`.trim() }
-        : null,
-    })),
-  ].sort((a, b) => {
-    const diff = b.date.getTime() - a.date.getTime();
-    return order === "desc" ? diff : -diff;
+  type Item = {
+    row: Record<string, unknown>;
+    date: Date;
+    amount: number;
+    type: "income" | "expense";
+    stage: string;
+    counterparty: string;
+    searchText: string;
+  };
+
+  const items: Item[] = [
+    ...sales.map((s): Item => {
+      const description = `Invoice ${s.invoiceNumber}${s.customerName ? ` - ${s.customerName}` : ""}`;
+      const stage = stageByKey.get(`sale:${s.id}`) ?? "IMPORTED";
+      const amount = decimalToNumber(s.totalAmount);
+      return {
+        row: {
+          id: `sale-${s.id}`,
+          date: s.saleDate,
+          description,
+          amount,
+          status: s.status,
+          type: "income",
+          pipelineStage: stage,
+          customerName: s.customerName ?? null,
+          customerId: s.customerId ?? null,
+          createdById: s.createdById ?? s.userId,
+          createdBy: s.createdBy
+            ? { id: s.createdBy.id, name: `${s.createdBy.firstName} ${s.createdBy.lastName}`.trim() }
+            : null,
+        },
+        date: s.saleDate,
+        amount,
+        type: "income",
+        stage,
+        counterparty: s.customerName ?? "",
+        searchText: [description, s.customerName, s.category, s.invoiceNumber]
+          .filter(Boolean)
+          .join(" ")
+          .toLowerCase(),
+      };
+    }),
+    ...expenses.map((e): Item => {
+      const description = `${e.category}: ${e.description}`;
+      const stage = stageByKey.get(`expense:${e.id}`) ?? "IMPORTED";
+      const total = decimalToNumber(e.totalAmount);
+      return {
+        row: {
+          id: `expense-${e.id}`,
+          date: e.expenseDate,
+          description,
+          amount: -total,
+          status: "Recorded",
+          type: "expense",
+          pipelineStage: stage,
+          supplierName: e.supplierName ?? null,
+          supplierId: e.supplierId ?? null,
+          createdById: e.createdById ?? e.userId,
+          createdBy: e.createdBy
+            ? { id: e.createdBy.id, name: `${e.createdBy.firstName} ${e.createdBy.lastName}`.trim() }
+            : null,
+        },
+        date: e.expenseDate,
+        amount: -total,
+        type: "expense",
+        stage,
+        counterparty: e.supplierName ?? "",
+        searchText: [description, e.category, e.description, e.supplierName]
+          .filter(Boolean)
+          .join(" ")
+          .toLowerCase(),
+      };
+    }),
+  ];
+
+  // Type and search narrow the set; stage is applied after the header counts are taken.
+  const q = opts?.q?.trim().toLowerCase() ?? "";
+  const narrowed = items.filter(
+    (i) =>
+      (!opts?.type || i.type === opts.type) &&
+      (!q || i.searchText.includes(q)),
+  );
+
+  const stageCounts: Record<ClientTransactionStage, number> = {
+    imported: 0,
+    reviewed: 0,
+    adjusted: 0,
+    finalized: 0,
+  };
+  for (const i of narrowed) {
+    const key = i.stage.toLowerCase() as ClientTransactionStage;
+    if (key in stageCounts) stageCounts[key] += 1;
+  }
+
+  const stageUpper = opts?.stage?.toUpperCase();
+  const filtered = narrowed.filter((i) => !stageUpper || i.stage === stageUpper);
+
+  const dir = order === "asc" ? 1 : -1;
+  filtered.sort((a, b) => {
+    let diff: number;
+    if (sortBy === "amount") {
+      diff = Math.abs(a.amount) - Math.abs(b.amount);
+    } else if (sortBy === "counterparty") {
+      diff = a.counterparty.localeCompare(b.counterparty);
+    } else {
+      diff = a.date.getTime() - b.date.getTime();
+    }
+    return diff * dir;
   });
 
-  const total = items.length;
+  const total = filtered.length;
   const start = (page - 1) * limit;
-  const data = items.slice(start, start + limit);
+  const data = filtered.slice(start, start + limit).map((i) => i.row);
 
-  return { data, total, page, limit };
+  return { data, total, page, limit, stageCounts };
 }
 
 export async function getClientFinancialSummary(userId: string) {

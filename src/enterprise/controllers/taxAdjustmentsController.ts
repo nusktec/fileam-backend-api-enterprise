@@ -65,3 +65,30 @@ export async function reviewTaxAdjustments(
     replyWithError(res, error, "Failed to mark tax adjustments as reviewed");
   }
 }
+
+export async function getTaxAdjustmentYear(
+  req: IRequest,
+  res: Response,
+): Promise<void> {
+  try {
+    const data = await taxAdjustmentsService.yearSummary(
+      req.linkedUserId!,
+      req.params.year,
+    );
+    sendResult(res, "Tax adjustments for year", data);
+  } catch (error) {
+    replyWithError(res, error, "Failed to load tax adjustments");
+  }
+}
+
+export async function getAmendmentWindow(
+  req: IRequest,
+  res: Response,
+): Promise<void> {
+  try {
+    const data = taxAdjustmentsService.amendmentWindow(req.params.year);
+    sendResult(res, "Amendment window", data);
+  } catch (error) {
+    replyWithError(res, error, "Failed to load amendment window");
+  }
+}

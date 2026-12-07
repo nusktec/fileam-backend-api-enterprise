@@ -27,6 +27,23 @@ function isHighRisk(input: {
   return false;
 }
 
+function emptyAuditResult(page: number, limit: number) {
+  return {
+    entries: [] as never[],
+    total: 0,
+    page,
+    totalPages: 1,
+    items: [] as never[],
+    pagination: { total: 0, page, limit, totalPages: 1 },
+    summary: {
+      deletedCount: 0,
+      highRiskCount: 0,
+      resetCount: 0,
+      totalDeletedValue: 0,
+    },
+  };
+}
+
 export const featuresAuditTrailService = {
   async list(
     consultantUserId: string,
@@ -50,10 +67,7 @@ export const featuresAuditTrailService = {
     if (opts.clientId) {
       const access = await canAccessClient(consultantUserId, opts.clientId);
       if (!access.allowed) {
-        return {
-          items: [],
-          pagination: { total: 0, page, limit },
-        };
+        return emptyAuditResult(page, limit);
       }
       clientFilter.push(opts.clientId);
     } else {
@@ -74,12 +88,14 @@ export const featuresAuditTrailService = {
     } = {
       clientUserId: { in: clientFilter.length ? clientFilter : ["__none__"] },
     };
-    if (opts.type === AUDIT_EVENT_TYPES.DELETED || opts.type === AUDIT_EVENT_TYPES.RESET) {
-      where.type = opts.type;
+    // Exact type filter. Types not recorded by this module (login, modified)
+    // match no rows rather than being ignored.
+    if (opts.type?.trim()) {
+      where.type = opts.type.trim();
     }
     if (opts.highRisk === true) where.highRisk = true;
     if (opts.module && opts.module !== "transactions") {
-      return { items: [], pagination: { total: 0, page, limit } };
+      return emptyAuditResult(page, limit);
     }
     if (opts.actor?.trim()) {
       where.actor = { contains: opts.actor.trim(), mode: "insensitive" };
@@ -100,13 +116,32 @@ export const featuresAuditTrailService = {
       ];
     }
 
-    const [total, rows] = await Promise.all([
+    // Summary covers the full filtered dataset (client, date, actor, search),
+    // independent of the type filter and pagination.
+    const summaryBase = { ...where };
+    delete summaryBase.type;
+
+    const [total, rows, deletedCount, resetCount, highRiskCount, deletedAgg] =
+      await Promise.all([
       prisma.enterpriseAuditTrailEvent.count({ where }),
       prisma.enterpriseAuditTrailEvent.findMany({
         where,
         orderBy: { createdAt: "desc" },
         skip: (page - 1) * limit,
         take: limit,
+      }),
+      prisma.enterpriseAuditTrailEvent.count({
+        where: { ...summaryBase, type: AUDIT_EVENT_TYPES.DELETED },
+      }),
+      prisma.enterpriseAuditTrailEvent.count({
+        where: { ...summaryBase, type: AUDIT_EVENT_TYPES.RESET },
+      }),
+      prisma.enterpriseAuditTrailEvent.count({
+        where: { ...summaryBase, highRisk: true },
+      }),
+      prisma.enterpriseAuditTrailEvent.aggregate({
+        where: { ...summaryBase, type: AUDIT_EVENT_TYPES.DELETED },
+        _sum: { amount: true },
       }),
     ]);
 
@@ -144,6 +179,12 @@ export const featuresAuditTrailService = {
       totalPages,
       items: entries,
       pagination: { total, page, limit, totalPages },
+      summary: {
+        deletedCount,
+        highRiskCount,
+        resetCount,
+        totalDeletedValue: decimalToNumber(deletedAgg._sum.amount),
+      },
     };
   },
 

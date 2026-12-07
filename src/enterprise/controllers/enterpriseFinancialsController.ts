@@ -10,6 +10,7 @@ import {
   sendBadRequest,
 } from "../utils/controllerHelpers";
 import { sendPaginated } from "../../utils/responseHelpers";
+import { outJson } from "../../utils/renders";
 import { enterpriseFinancialsService } from "../services/enterpriseFinancialsService";
 
 export async function getRecentTransactions(
@@ -34,21 +35,62 @@ export async function getRecentTransactions(
   }
 }
 
+const TRANSACTION_TYPES = ["income", "expense"] as const;
+const TRANSACTION_STAGES = ["imported", "reviewed", "adjusted", "finalized"] as const;
+const TRANSACTION_SORT_BY = ["date", "amount", "counterparty"] as const;
+
 export async function getAllTransactions(
   req: IRequest,
   res: Response,
 ): Promise<void> {
   const companyId = req.companyId!;
   const pagination = req.pagination;
+
+  const typeRaw = String(req.query.type ?? "").trim().toLowerCase();
+  const stageRaw = String(req.query.stage ?? "").trim().toLowerCase();
+  const sortByRaw = String(pagination?.sortBy ?? "date").trim().toLowerCase();
+  const sortDirRaw = String(req.query.sortDir ?? "").trim().toLowerCase();
+
+  if (typeRaw && !(TRANSACTION_TYPES as readonly string[]).includes(typeRaw)) {
+    sendBadRequest(res, "type must be income or expense");
+    return;
+  }
+  if (stageRaw && !(TRANSACTION_STAGES as readonly string[]).includes(stageRaw)) {
+    sendBadRequest(res, "stage must be imported, reviewed, adjusted or finalized");
+    return;
+  }
+  if (!(TRANSACTION_SORT_BY as readonly string[]).includes(sortByRaw)) {
+    sendBadRequest(res, "sortBy must be date, amount or counterparty");
+    return;
+  }
+  if (sortDirRaw && sortDirRaw !== "asc" && sortDirRaw !== "desc") {
+    sendBadRequest(res, "sortDir must be asc or desc");
+    return;
+  }
+  const sortOrder = sortDirRaw
+    ? sortDirRaw === "asc"
+      ? "ASC"
+      : "DESC"
+    : pagination?.sortOrder;
+
   try {
     const result = await enterpriseFinancialsService.getAllTransactions(
       companyId,
       {
         page: pagination?.page,
         limit: pagination?.limit,
-        sortOrder: pagination?.sortOrder,
+        sortOrder,
         dateFrom: pagination?.dateFrom,
         dateTo: pagination?.dateTo,
+        q: (req.query.q as string | undefined) ?? pagination?.search,
+        type: (typeRaw || undefined) as "income" | "expense" | undefined,
+        stage: (stageRaw || undefined) as
+          | "imported"
+          | "reviewed"
+          | "adjusted"
+          | "finalized"
+          | undefined,
+        sortByField: sortByRaw as "date" | "amount" | "counterparty",
       },
       req.linkedUserId,
     );
@@ -56,13 +98,17 @@ export async function getAllTransactions(
       sendNotFound(res, "Company not found");
       return;
     }
-    sendPaginated(
-      res,
-      "Transactions",
-      result.data,
-      result.total,
-      result.page,
-      result.limit,
+    const totalPages = Math.max(1, Math.ceil(result.total / result.limit));
+    res.status(200).json(
+      outJson(true, "Transactions", {
+        data: result.data,
+        transactions: result.data,
+        total: result.total,
+        page: result.page,
+        limit: result.limit,
+        totalPages,
+        ...("stageCounts" in result ? { stageCounts: result.stageCounts } : {}),
+      }),
     );
   } catch {
     sendServerError(res, "Failed to get transactions");
@@ -594,6 +640,7 @@ export async function getInvoice(req: IRequest, res: Response): Promise<void> {
     const invoice = await enterpriseFinancialsService.getInvoice(
       companyId,
       invoiceId,
+      req.linkedUserId,
     );
     if (!invoice) {
       sendNotFound(res, "Invoice not found");

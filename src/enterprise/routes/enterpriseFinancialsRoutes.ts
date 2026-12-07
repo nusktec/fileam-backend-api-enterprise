@@ -38,6 +38,7 @@ import {
   getProfitabilityOverview,
   simulateProfitability,
 } from "../controllers/specBacklogController";
+import { getClientLedgerAccounts } from "../features/controllers/ledgerController";
 import { enterpriseValidations } from "../../middlewares/validations/enterpriseValidation";
 import { withPagination } from "../../middlewares/paginationMiddleware";
 
@@ -47,6 +48,7 @@ router.get("/document-types", getDocumentTypes);
 router.get("/currencies", getCurrencies);
 router.get("/transactions/recent", getRecentTransactions);
 router.get("/transactions", withPagination("date"), getAllTransactions);
+router.get("/ledger", getClientLedgerAccounts);
 router.get("/summary", getSummary);
 router.get("/profit-loss", getProfitAndLoss);
 router.get("/cash-flow", getClientCashFlowInsight);

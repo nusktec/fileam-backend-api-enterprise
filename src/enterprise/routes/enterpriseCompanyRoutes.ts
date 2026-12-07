@@ -22,13 +22,19 @@ import {
   getTransactionComments,
   getTransactionEvidence,
   getTransactionAuditLog,
+  postTransactionComment,
 } from "../controllers/transactionDetailController";
 import {
   listTaxAdjustments,
   createTaxAdjustment,
   confirmTaxAdjustment,
   reviewTaxAdjustments,
+  getTaxAdjustmentYear,
+  getAmendmentWindow,
 } from "../controllers/taxAdjustmentsController";
+import { getProfitability } from "../controllers/profitabilityReportController";
+import { listClientEvidence } from "../controllers/enterpriseEvidenceVaultController";
+import { withPagination } from "../../middlewares/paginationMiddleware";
 import { enterpriseValidations } from "../../middlewares/validations/enterpriseValidation";
 
 const router = express.Router({ mergeParams: true });
@@ -70,6 +76,21 @@ router.get("/tax-adjustments", listTaxAdjustments);
 router.post("/tax-adjustments", createTaxAdjustment);
 router.post("/tax-adjustments/review", reviewTaxAdjustments);
 router.post("/tax-adjustments/:adjId/confirm", confirmTaxAdjustment);
+router.get("/tax-adjustments/:year/amendment-window", getAmendmentWindow);
+router.get("/tax-adjustments/:year", getTaxAdjustmentYear);
+
+router.get("/profitability", getProfitability);
+router.get("/evidence", withPagination("documentDate"), listClientEvidence);
+router.post(
+  "/transactions/:transactionId/comments",
+  ...enterpriseValidations.validateTransactionComment,
+  postTransactionComment,
+);
+router.patch(
+  "/tax-configuration",
+  ...enterpriseValidations.validateTaxConfiguration,
+  putTaxConfiguration,
+);
 
 router.use("/business-profile", enterpriseBusinessProfileRoutes);
 router.use("/", enterpriseTaxComputationRoutes);

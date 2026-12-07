@@ -3,6 +3,7 @@ import { IRequest } from "../../interfaces/CustomRequest";
 import { HttpReplyError } from "../../utils/httpReplyError";
 import { outJson } from "../../utils/renders";
 import {
+  sendCreated,
   sendNotFound,
   sendResult,
   sendServerError,
@@ -98,5 +99,27 @@ export async function getTransactionAuditLog(
     sendResult(res, "Transaction audit log", data);
   } catch (error) {
     handle(res, error, "Failed to get transaction audit log");
+  }
+}
+
+export async function postTransactionComment(
+  req: IRequest,
+  res: Response,
+): Promise<void> {
+  const userId = linkedUserId(req);
+  if (!userId) {
+    sendNotFound(res, "Transaction not found");
+    return;
+  }
+  try {
+    const data = await transactionDetailService.addComment(
+      userId,
+      String(req.params.transactionId),
+      req.user!.id,
+      String(req.body.text).trim(),
+    );
+    sendCreated(res, "Comment added", data);
+  } catch (error) {
+    handle(res, error, "Failed to add transaction comment");
   }
 }

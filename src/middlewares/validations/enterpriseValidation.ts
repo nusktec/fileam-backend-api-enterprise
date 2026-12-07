@@ -193,6 +193,23 @@ const validateTaxConfiguration = [
   handleValidation,
 ];
 
+const validateTransactionComment = [
+  check("text")
+    .exists({ checkNull: true })
+    .withMessage("text is required")
+    .bail()
+    .isString()
+    .withMessage("text must be a string")
+    .bail()
+    .trim()
+    .notEmpty()
+    .withMessage("text is required")
+    .bail()
+    .isLength({ max: 2000 })
+    .withMessage("text must be at most 2000 characters"),
+  handleValidation,
+];
+
 const validateUpgradeSubscription = [
   check("plan")
     .optional()
@@ -446,6 +463,7 @@ export const enterpriseValidations = {
   validateUpdateFilingTaxTypes,
   validateSubmitVatFiling,
   validateTaxConfiguration,
+  validateTransactionComment,
   validateUpgradeSubscription,
   validateCalculateVat,
   validateSubmitVatReturn,

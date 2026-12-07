@@ -1,3 +1,4 @@
+import { getClientTin, buildInvoiceComplianceChecks } from "./invoiceComplianceService";
 import { prisma } from "../../config/database";
 import { buildLedgerBalanceSheet } from "./ledgerBalanceSheet";
 import type { Prisma } from "@prisma/client";
@@ -420,6 +421,10 @@ export const enterpriseFinancialsService = {
       sortOrder?: "ASC" | "DESC";
       dateFrom?: Date;
       dateTo?: Date;
+      q?: string;
+      type?: "income" | "expense";
+      stage?: "imported" | "reviewed" | "adjusted" | "finalized";
+      sortByField?: "date" | "amount" | "counterparty";
     },
     linkedUserId?: string,
   ) {
@@ -429,8 +434,12 @@ export const enterpriseFinancialsService = {
         limit: opts?.limit,
         page: opts?.page,
         sortOrder: opts?.sortOrder === "ASC" ? "asc" : "desc",
+        sortBy: opts?.sortByField,
         dateFrom: opts?.dateFrom,
         dateTo: opts?.dateTo,
+        q: opts?.q,
+        type: opts?.type,
+        stage: opts?.stage,
       });
     }
     const company = await prisma.company.findUnique({
@@ -1132,13 +1141,26 @@ export const enterpriseFinancialsService = {
     }));
   },
 
-  async getInvoice(companyId: string, invoiceId: string) {
+  async getInvoice(
+    companyId: string,
+    invoiceId: string,
+    linkedUserId?: string | null,
+  ) {
     const invoice = await prisma.enterpriseInvoice.findFirst({
       where: { id: invoiceId, companyId },
       include: { lineItems: { orderBy: { sortOrder: "asc" } } },
     });
     if (!invoice) return null;
-    return serializeEnterpriseInvoice(invoice);
+    const tin = await getClientTin(linkedUserId ?? null);
+    const totalAmount = decimalToNumber(invoice.totalAmount);
+    return {
+      ...serializeEnterpriseInvoice(invoice),
+      complianceChecks: buildInvoiceComplianceChecks({
+        invoiceNumber: invoice.invoiceNumber,
+        totalAmount,
+        tin,
+      }),
+    };
   },
 
   async updateInvoice(

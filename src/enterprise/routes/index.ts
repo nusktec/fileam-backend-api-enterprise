@@ -30,6 +30,7 @@ import enterpriseUploadRoutes from "./enterpriseUploadRoutes";
 import {
   getComplianceStats,
   getUpcomingDeadlines,
+  getOverdueDeadlines,
 } from "../controllers/complianceController";
 import { getGlobalDashboard } from "../controllers/enterpriseDashboardController";
 import {
@@ -200,6 +201,12 @@ router.get(
   authenticate(),
   requireEnterpriseOnboardingComplete,
   getUpcomingDeadlines,
+);
+router.get(
+  "/compliance/overdue",
+  authenticate(),
+  requireEnterpriseOnboardingComplete,
+  getOverdueDeadlines,
 );
 
 export default router;

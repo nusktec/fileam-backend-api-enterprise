@@ -518,3 +518,60 @@ export async function convertToInvoice(
     sendServerError(res, "Failed to convert to invoice");
   }
 }
+
+/** Doc category keys mapped to the vault's category labels; other values pass through unchanged. */
+const CLIENT_EVIDENCE_CATEGORY_ALIASES: Record<string, string> = {
+  invoice: "Invoices",
+  receipt: "Receipts",
+  contract: "Contracts",
+};
+
+/**
+ * GET /enterprise/clients/:clientId/evidence — server-side category and search
+ * filters (q) with pagination.
+ */
+export async function listClientEvidence(
+  req: IRequest,
+  res: Response,
+): Promise<void> {
+  const companyId = req.companyId!;
+  const categoryRaw = req.query.category
+    ? String(req.query.category).trim()
+    : undefined;
+  const category = categoryRaw
+    ? CLIENT_EVIDENCE_CATEGORY_ALIASES[categoryRaw.toLowerCase()] ?? categoryRaw
+    : undefined;
+  const search = req.query.q
+    ? String(req.query.q)
+    : req.query.search
+      ? String(req.query.search)
+      : undefined;
+  const pagination = req.pagination;
+  try {
+    const result = await enterpriseEvidenceVaultService.listDocuments(
+      companyId,
+      {
+        search,
+        category,
+        dateFrom: pagination?.dateFrom,
+        dateTo: pagination?.dateTo,
+      },
+      { page: pagination?.page, limit: pagination?.limit, sortOrder: pagination?.sortOrder },
+      req.linkedUserId,
+    );
+    if (!result) {
+      sendNotFound(res, "Company not found");
+      return;
+    }
+    sendPaginated(
+      res,
+      "Documents",
+      result.data,
+      result.total,
+      result.page,
+      result.limit,
+    );
+  } catch {
+    sendServerError(res, "Failed to list evidence");
+  }
+}

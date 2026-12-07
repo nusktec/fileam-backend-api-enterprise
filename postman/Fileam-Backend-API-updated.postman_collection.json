@@ -6365,7 +6365,16 @@
               "name": "Get upcoming deadlines",
               "request": {
                 "method": "GET",
-                "url": "{{baseUrl}}/api/v{{apiVersion}}/enterprise/compliance/upcoming-deadlines?limit=20"
+                "url": "{{baseUrl}}/api/v{{apiVersion}}/enterprise/compliance/upcoming-deadlines?days=90&page=1&limit=20",
+                "description": "Deadlines due today or later. days (default 90; 0 = all future), page (default 1), limit (default 20, max 100). Response: deadlines[], total, page, totalPages. Overdue items are at /compliance/overdue."
+              }
+            },
+            {
+              "name": "Get overdue deadlines",
+              "request": {
+                "method": "GET",
+                "url": "{{baseUrl}}/api/v{{apiVersion}}/enterprise/compliance/overdue?page=1&limit=20",
+                "description": "Deadlines past their due date and still unresolved. Same page/limit and response shape as upcoming-deadlines."
               }
             }
           ]
@@ -6412,8 +6421,8 @@
               ],
               "request": {
                 "method": "GET",
-                "url": "{{baseUrl}}/api/v{{apiVersion}}/enterprise/clients?q=&type=accepted",
-                "description": "Accepted rows: filingsStatus counts, filingAuthorization (client allowed consultant to file on their behalf). id = mobile user UUID."
+                "url": "{{baseUrl}}/api/v{{apiVersion}}/enterprise/clients?q=&page=1&limit=20",
+                "description": "Clients for the consultant. q (name/email search), page (default 1), limit (default 20, max 100). Response: clients[], total, page, totalPages."
               }
             },
             {
@@ -6595,6 +6604,24 @@
                         },
                         "url": "{{baseUrl}}/api/v{{apiVersion}}/enterprise/clients/{{clientId}}/tax-configuration",
                         "description": "Updates tax type flags. Response also includes vatRegistrationStatus, applicationCitRate, and msmeExemptionEligible from tax assumptions."
+                      }
+                    },
+                    {
+                      "name": "Update tax config (partial)",
+                      "request": {
+                        "method": "PATCH",
+                        "header": [
+                          {
+                            "key": "Content-Type",
+                            "value": "application/json"
+                          }
+                        ],
+                        "body": {
+                          "mode": "raw",
+                          "raw": "{\"vat\": true}"
+                        },
+                        "url": "{{baseUrl}}/api/v{{apiVersion}}/enterprise/clients/{{clientId}}/tax-configuration",
+                        "description": "Partial update: send only the flags to change. Response: status true, message \"Tax configuration updated\"."
                       }
                     },
                     {
@@ -6819,7 +6846,24 @@
                       "name": "Transactions",
                       "request": {
                         "method": "GET",
-                        "url": "{{baseUrl}}/api/v{{apiVersion}}/enterprise/clients/{{clientId}}/financials/transactions?page=1&limit=20&dateFrom={{listDateFrom}}&dateTo={{listDateTo}}"
+                        "url": "{{baseUrl}}/api/v{{apiVersion}}/enterprise/clients/{{clientId}}/financials/transactions?page=1&limit=20&q=&type=&stage=&sortBy=date&sortDir=desc&dateFrom={{listDateFrom}}&dateTo={{listDateTo}}",
+                        "description": "q searches narration, counterparty and category. type: income|expense. stage: imported|reviewed|adjusted|finalized. sortBy: date|amount|counterparty (default date). sortDir: asc|desc (default desc). Response adds transactions[], totalPages and stageCounts (across the filtered dataset, ignoring stage)."
+                      }
+                    },
+                    {
+                      "name": "General ledger accounts",
+                      "request": {
+                        "method": "GET",
+                        "url": "{{baseUrl}}/api/v{{apiVersion}}/enterprise/clients/{{clientId}}/financials/ledger?year={{ledgerYear}}&month={{ledgerMonth}}&q=&group=&page=1&limit=50",
+                        "description": "Flat account list. q filters name/code; group: assets|liabilities|revenue|expenses. Response: accounts[], total, page, totalPages, totals {debits, credits} over the filtered set."
+                      }
+                    },
+                    {
+                      "name": "Profitability report",
+                      "request": {
+                        "method": "GET",
+                        "url": "{{baseUrl}}/api/v{{apiVersion}}/enterprise/clients/{{clientId}}/profitability?year={{plYear}}",
+                        "description": "Year profitability: healthScore, revenue, expenses, netProfit, profitMargin, costStructure, expenseBreakdown[], indicators (grossProfitMargin, operatingProfitMargin, returnOnAssets, debtToEquityRatio)."
                       }
                     },
                     {
@@ -7128,7 +7172,8 @@
                       "name": "Get invoice",
                       "request": {
                         "method": "GET",
-                        "url": "{{baseUrl}}/api/v{{apiVersion}}/enterprise/clients/{{clientId}}/financials/invoices/{{invoiceId}}"
+                        "url": "{{baseUrl}}/api/v{{apiVersion}}/enterprise/clients/{{clientId}}/financials/invoices/{{invoiceId}}",
+                        "description": "Invoice detail. Always includes complianceChecks: [{rule, label, passed, detail}] for tin_present, vat_rate (7.5%), invoice_number and high_value_threshold (\u20a65,000,000)."
                       }
                     },
                     {
@@ -7201,6 +7246,14 @@
                       "request": {
                         "method": "GET",
                         "url": "{{baseUrl}}/api/v{{apiVersion}}/enterprise/clients/{{clientId}}/evidence-vault/documents?page=1&limit=20&dateFrom={{listDateFrom}}&dateTo={{listDateTo}}"
+                      }
+                    },
+                    {
+                      "name": "List client evidence",
+                      "request": {
+                        "method": "GET",
+                        "url": "{{baseUrl}}/api/v{{apiVersion}}/enterprise/clients/{{clientId}}/evidence?category=&q=&page=1&limit=20",
+                        "description": "category: invoice|receipt|bank-statement|contract. q searches the document name. Paginated."
                       }
                     },
                     {
@@ -7837,6 +7890,24 @@
                       }
                     },
                     {
+                      "name": "Add transaction comment",
+                      "request": {
+                        "method": "POST",
+                        "url": "{{baseUrl}}/api/v{{apiVersion}}/enterprise/clients/{{clientId}}/transactions/{{transactionId}}/comments",
+                        "description": "Body: {text} (required, max 2000). Author comes from the token. Response 201: {id, text, authorName, createdAt}.",
+                        "header": [
+                          {
+                            "key": "Content-Type",
+                            "value": "application/json"
+                          }
+                        ],
+                        "body": {
+                          "mode": "raw",
+                          "raw": "{\"text\": \"Confirmed with client: duplicate bank debit, reversed on statement.\"}"
+                        }
+                      }
+                    },
+                    {
                       "name": "Get transaction evidence",
                       "request": {
                         "method": "GET",
@@ -7942,6 +8013,22 @@
                           "mode": "raw",
                           "raw": "{\"taxYear\":2025,\"note\":\"All adjustments verified against source documents\"}"
                         }
+                      }
+                    },
+                    {
+                      "name": "Get adjustments for year",
+                      "request": {
+                        "method": "GET",
+                        "url": "{{baseUrl}}/api/v{{apiVersion}}/enterprise/clients/{{clientId}}/tax-adjustments/{{ledgerYear}}",
+                        "description": "Year summary: adjustments[], profitBeforeTax, totalAddbacks, totalDeductions, netAdjustment, assessableProfit, finalTaxableProfit. Totals count confirmed adjustments only."
+                      }
+                    },
+                    {
+                      "name": "Get amendment window",
+                      "request": {
+                        "method": "GET",
+                        "url": "{{baseUrl}}/api/v{{apiVersion}}/enterprise/clients/{{clientId}}/tax-adjustments/{{ledgerYear}}/amendment-window",
+                        "description": "Returns year, eligible, status (open|countdown|closed), closeDate, daysRemaining (null when closed) and rule. Countdown applies within 120 days of closing."
                       }
                     }
                   ]
@@ -8115,8 +8202,8 @@
                   "name": "List audit trail",
                   "request": {
                     "method": "GET",
-                    "url": "{{baseUrl}}/api/v{{apiVersion}}/enterprise/audit-trail?clientId={{clientId}}&type=&highRisk=&page=1&limit=50&search=",
-                    "description": "Global enterprise audit trail. Query: clientId, type, highRisk, search, page, limit. Response: entries[], total, page, totalPages (also items + pagination for compatibility)."
+                    "url": "{{baseUrl}}/api/v{{apiVersion}}/enterprise/audit-trail?clientId={{clientId}}&type=&highRisk=&q=&page=1&limit=50",
+                    "description": "q searches txId, client, actor and reason. type: deleted|reset|login|modified (exact match). Response adds summary {deletedCount, highRiskCount, resetCount, totalDeletedValue} over the filtered dataset (type filter not applied to summary)."
                   },
                   "event": [
                     {

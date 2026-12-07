@@ -43,6 +43,20 @@ function parseTransactionId(id: string): {
   };
 }
 
+async function userDisplayName(userId: string): Promise<string> {
+  const user = await prisma.user.findUnique({
+    where: { id: userId },
+    select: {
+      firstName: true,
+      lastName: true,
+      organizationName: true,
+      email: true,
+    },
+  });
+  const name = `${user?.firstName ?? ""} ${user?.lastName ?? ""}`.trim();
+  return name || user?.organizationName || user?.email || "Consultant";
+}
+
 export const transactionDetailService = {
   async getDetail(clientUserId: string, transactionId: string) {
     const parsed = parseTransactionId(transactionId);
@@ -128,6 +142,32 @@ export const transactionDetailService = {
       text: r.text,
       createdAt: r.createdAt.toISOString(),
     }));
+  },
+
+  async addComment(
+    clientUserId: string,
+    transactionId: string,
+    authorUserId: string,
+    text: string,
+  ) {
+    await this.getDetail(clientUserId, transactionId);
+    const parsed = parseTransactionId(transactionId)!;
+    const author = await userDisplayName(authorUserId);
+    const row = await prisma.enterpriseTransactionComment.create({
+      data: {
+        clientUserId,
+        transactionId: parsed.transactionId,
+        authorUserId,
+        author,
+        text,
+      },
+    });
+    return {
+      id: row.id,
+      text: row.text,
+      authorName: row.author,
+      createdAt: row.createdAt.toISOString(),
+    };
   },
 
   async getEvidence(

@@ -253,6 +253,68 @@ export const featuresLedgerService = {
     };
   },
 
+  /**
+   * Flat, filterable account list for the General Ledger page. Totals are
+   * summed over the filtered set (group + search), not just the current page.
+   */
+  async getAccountList(
+    clientUserId: string,
+    year: number,
+    month: number,
+    opts: { q?: string; group?: string; page?: number; limit?: number },
+  ) {
+    const ledger = await this.getLedger(clientUserId, year, month);
+    const groupKey = (name: GroupName) =>
+      name === "Income" ? "revenue" : name.toLowerCase();
+
+    const all = ledger.groups.flatMap((g) =>
+      g.accounts.map((a) => ({
+        code: a.code,
+        name: a.name,
+        group: groupKey(g.name),
+        source: a.source,
+        opening: a.opening,
+        debits: a.debits,
+        credits: a.credits,
+      })),
+    );
+
+    const q = (opts.q ?? "").trim().toLowerCase();
+    const filtered = all.filter(
+      (a) =>
+        (!opts.group || a.group === opts.group) &&
+        (!q ||
+          a.name.toLowerCase().includes(q) ||
+          a.code.toLowerCase().includes(q)),
+    );
+
+    const totals = {
+      debits: normalizeMoneyAmount(
+        filtered.reduce((s, a) => s + a.debits, 0),
+      ),
+      credits: normalizeMoneyAmount(
+        filtered.reduce((s, a) => s + a.credits, 0),
+      ),
+    };
+
+    const page = parsePositiveInt(opts.page, 1);
+    const limit = Math.min(parsePositiveInt(opts.limit, 50), 100);
+    const start = (page - 1) * limit;
+
+    return {
+      period: ledger.period,
+      periodStart: ledger.periodStart,
+      periodEnd: ledger.periodEnd,
+      integrityCheckedAt: ledger.integrityCheckedAt,
+      evidenceGaps: ledger.evidenceGaps,
+      accounts: filtered.slice(start, start + limit),
+      total: filtered.length,
+      page,
+      totalPages: Math.max(1, Math.ceil(filtered.length / limit)),
+      totals,
+    };
+  },
+
   async getAccountEntries(
     clientUserId: string,
     code: string,

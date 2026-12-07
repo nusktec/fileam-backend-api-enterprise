@@ -165,13 +165,27 @@ export async function listClients(
     typeParam === "accepted" || typeParam === "pending"
       ? (typeParam as "accepted" | "pending")
       : undefined;
+  const page = req.query.page ? Number(req.query.page) : 1;
+  const limit = req.query.limit ? Number(req.query.limit) : 20;
+  if (!Number.isInteger(page) || page < 1 || !Number.isInteger(limit) || limit < 1) {
+    sendBadRequest(res, "page and limit must be integers ≥ 1");
+    return;
+  }
+  const pageSize = Math.min(limit, 100);
   try {
     const clients = await enterpriseClientsService.listClients(
       consultantUserId,
       q || undefined,
       { type: type ?? "all" },
     );
-    sendResult(res, "Clients", clients);
+    const total = clients.length;
+    const start = (page - 1) * pageSize;
+    sendResult(res, "Clients", {
+      clients: clients.slice(start, start + pageSize),
+      total,
+      page,
+      totalPages: Math.max(1, Math.ceil(total / pageSize)),
+    });
   } catch {
     sendServerError(res, "Failed to list clients");
   }

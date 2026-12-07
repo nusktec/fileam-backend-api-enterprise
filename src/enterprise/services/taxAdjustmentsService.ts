@@ -1,7 +1,11 @@
 import { prisma } from "../../config/database";
 import { HttpReplyError } from "../../utils/httpReplyError";
 import { normalizeMoneyAmount } from "../../utils/monetaryAmount";
-import { isAmendmentWindowOpen } from "./amendmentWindow";
+import {
+  amendmentWindowStatus,
+  isAmendmentWindowOpen,
+} from "./amendmentWindow";
+import { citFilingService } from "../../mobile/services/citFilingService";
 
 /** "Adjustments" is step 4 of the 9-step filing stepper. */
 const ADJUSTMENTS_STEP_ID = 4;
@@ -131,6 +135,55 @@ export const taxAdjustmentsService = {
       source: row.source,
       status: row.status,
       createdAt: row.createdAt.toISOString(),
+    };
+  },
+
+  /** Amendment window status for a tax year (CITA 2-year window). */
+  amendmentWindow(taxYearRaw: unknown) {
+    const taxYear = parseTaxYear(taxYearRaw);
+    return {
+      year: taxYear,
+      ...amendmentWindowStatus(taxYear),
+      rule: "CITA 2-year amendment window",
+    };
+  },
+
+  /**
+   * Year summary: confirmed manual adjustments rolled into profit before tax,
+   * assessable profit and the CIT-computed final taxable profit. Pending
+   * suggestions are listed but not counted in the totals.
+   */
+  async yearSummary(clientUserId: string, taxYearRaw: unknown) {
+    const taxYear = parseTaxYear(taxYearRaw);
+    const rows = await prisma.taxAdjustment.findMany({
+      where: { clientUserId, taxYear },
+      orderBy: { createdAt: "desc" },
+    });
+    const confirmed = rows.filter((r) => r.status === "confirmed");
+    const sumOf = (type: string) =>
+      normalizeMoneyAmount(
+        confirmed
+          .filter((r) => r.type === type)
+          .reduce((s, r) => s + Number(r.amount), 0),
+      );
+    const totalAddbacks = sumOf("addition");
+    const totalDeductions = sumOf("deduction");
+    const netAdjustment = normalizeMoneyAmount(totalAddbacks - totalDeductions);
+
+    const cit = await citFilingService.getCalculation(clientUserId, taxYear);
+    const computation = cit.computation;
+    const profitBeforeTax = normalizeMoneyAmount(computation.accountingProfit);
+
+    return {
+      year: taxYear,
+      adjustments: rows.map(mapAdjustment),
+      total: rows.length,
+      profitBeforeTax,
+      totalAddbacks,
+      totalDeductions,
+      netAdjustment,
+      assessableProfit: normalizeMoneyAmount(profitBeforeTax + netAdjustment),
+      finalTaxableProfit: normalizeMoneyAmount(computation.chargeableProfit),
     };
   },
 

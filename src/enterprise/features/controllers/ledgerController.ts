@@ -41,6 +41,53 @@ export async function getLedger(req: IRequest, res: Response): Promise<void> {
   }
 }
 
+const LEDGER_GROUPS = ["assets", "liabilities", "revenue", "expenses"] as const;
+
+/**
+ * GET /enterprise/clients/:clientId/financials/ledger — flat account list with
+ * q / group filters, pagination, and totals across the filtered set.
+ * year and month default to the current month.
+ */
+export async function getClientLedgerAccounts(
+  req: IRequest,
+  res: Response,
+): Promise<void> {
+  const clientUserId = req.linkedUserId!;
+  const now = new Date();
+  const yearRaw = req.query.year ?? now.getUTCFullYear();
+  const monthRaw = req.query.month ?? now.getUTCMonth() + 1;
+  const year = Number(yearRaw);
+  const month = Number(monthRaw);
+  if (!Number.isInteger(year) || year < 2000 || year > 2100) {
+    sendBadRequest(res, "year must be a valid YYYY integer");
+    return;
+  }
+  if (!Number.isInteger(month) || month < 1 || month > 12) {
+    sendBadRequest(res, "month must be 1–12");
+    return;
+  }
+  const group = req.query.group ? String(req.query.group).trim().toLowerCase() : undefined;
+  if (group && !(LEDGER_GROUPS as readonly string[]).includes(group)) {
+    sendBadRequest(res, "group must be assets, liabilities, revenue or expenses");
+    return;
+  }
+  try {
+    const data = await featuresLedgerService.getAccountList(clientUserId, year, month, {
+      q: req.query.q ? String(req.query.q) : undefined,
+      group,
+      page: req.query.page ? Number(req.query.page) : undefined,
+      limit: req.query.limit ? Number(req.query.limit) : undefined,
+    });
+    sendResult(res, "General ledger accounts", data);
+  } catch (error) {
+    if (error instanceof HttpReplyError) {
+      res.status(error.statusCode).json(outJson(false, error.message, null));
+      return;
+    }
+    sendServerError(res, "Failed to fetch ledger accounts");
+  }
+}
+
 export async function getLedgerAccountEntries(
   req: IRequest,
   res: Response,
