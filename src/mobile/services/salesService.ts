@@ -20,6 +20,7 @@ import {
   parseAndValidateInvoiceAmountPaid,
   type InvoiceAmountPaid,
 } from "../../constants/invoiceAmountPaid";
+import { mapConsultantReview } from "../../constants/consultantReview";
 import { HttpReplyError } from "../../utils/httpReplyError";
 import {
   assertMonetaryAmountInRange,
@@ -469,6 +470,7 @@ export const salesService = {
       vatInclusive: sale.vatInclusive,
       vatableIncome: sale.vatableIncome,
       serviceIncome: sale.serviceIncome,
+      review: mapConsultantReview(sale.reviewStatus),
       undo: mapUndoPayload(sale),
     };
   },

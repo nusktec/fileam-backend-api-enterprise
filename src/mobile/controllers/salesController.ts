@@ -6,6 +6,7 @@ import { IRequest } from "../../interfaces/CustomRequest";
 import { getAuthUserId } from "../../utils/authHelpers";
 import { salesService } from "../services/salesService";
 import { saleUndoService } from "../services/saleUndoService";
+import { flagRecordForConsultantReview } from "../services/consultantReviewService";
 import { HttpReplyError } from "../../utils/httpReplyError";
 import { resolveCustomerFields } from "../../utils/directoryResolver";
 import { monetaryAmountLimitMessage } from "../../utils/monetaryAmount";
@@ -483,5 +484,29 @@ export const undoSale = async (
     res
       .status(HttpStatusCode.INTERNAL_SERVER_ERROR)
       .json(outJson(false, "Failed to undo sale", null));
+  }
+};
+
+
+export const flagSaleForReview = async (
+  req: IRequest,
+  res: Response,
+): Promise<void> => {
+  try {
+    const userId = getAuthUserId(req);
+    const saleId = Array.isArray(req.params.id)
+      ? req.params.id[0]
+      : req.params.id;
+    const result = await flagRecordForConsultantReview({
+      kind: "sale",
+      userId,
+      recordId: saleId!,
+    });
+    res.status(HttpStatusCode.OK).json(outJson(true, result.message, null));
+  } catch (error) {
+    if (replySaleError(res, error)) return;
+    res
+      .status(HttpStatusCode.INTERNAL_SERVER_ERROR)
+      .json(outJson(false, "Failed to flag sale for review", null));
   }
 };

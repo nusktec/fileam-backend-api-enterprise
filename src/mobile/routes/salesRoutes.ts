@@ -12,6 +12,7 @@ import {
   deleteSale,
   getSaleUndoCheck,
   undoSale,
+  flagSaleForReview,
 } from "../controllers/salesController";
 import { authenticate } from "../../middlewares/auth/authMiddleware";
 import { requireOnboardingComplete } from "../../middlewares/requireOnboardingComplete";
@@ -62,6 +63,7 @@ router.post(
   saleUndoValidation,
   undoSale,
 );
+router.post("/:id/review", validateIdParam, flagSaleForReview);
 router.get("/:id/details", validateIdParam, getSaleDetails);
 router.get("/:id/download-invoice", validateIdParam, downloadSaleInvoice);
 router.patch(

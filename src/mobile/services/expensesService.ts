@@ -1,4 +1,5 @@
 import { prisma } from "../../config/database";
+import { mapConsultantReview } from "../../constants/consultantReview";
 import { Decimal } from "@prisma/client/runtime/library";
 import {
   PERCENT,
@@ -468,6 +469,7 @@ export const expensesService = {
       }),
       purchaseOrigin: expense.purchaseOrigin ?? DEFAULT_PURCHASE_ORIGIN,
       purchaseKind: expense.purchaseKind ?? DEFAULT_PURCHASE_KIND,
+      review: mapConsultantReview(expense.reviewStatus),
       undo: mapUndoPayload(expense),
     };
   },

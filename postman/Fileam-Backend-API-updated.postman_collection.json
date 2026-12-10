@@ -1406,7 +1406,15 @@
                 "method": "GET",
                 "header": [],
                 "url": "{{baseUrl}}/api/v{{apiVersion}}/mobile/sales/{{saleId}}",
-                "description": "Includes status (computed for Invoice sales), paymentType, totalAmount, invoiceAmountPaid, amountPaid, outstandingBalance (= totalAmount \u2212 amountPaid), vatTag (vatable|zero_rated|exempt), vatInclusive, vatableIncome, settlementBankCode, paymentConfirmedAt (ISO or null)."
+                "description": "Sale detail. Includes review: { status: unsent|pending|resolved }. Default unsent. Lists do not include review."
+              }
+            },
+            {
+              "name": "Flag sale for consultant review **",
+              "request": {
+                "method": "POST",
+                "url": "{{baseUrl}}/api/v{{apiVersion}}/mobile/sales/{{saleId}}/review",
+                "description": "No body. Sets review.status to pending. 200 if already pending (same message). Does not demote resolved. 400 if resolved, voided/reversed, or no active consultant. Success: status + message only (data null)."
               }
             },
             {
@@ -1415,7 +1423,7 @@
                 "method": "GET",
                 "header": [],
                 "url": "{{baseUrl}}/api/v{{apiVersion}}/mobile/sales/{{saleId}}/details",
-                "description": "Same as Get sale. Use amountPaid and outstandingBalance to verify partial payments before downloading the PDF."
+                "description": "Alias of GET by id. Includes review: { status }."
               }
             },
             {
@@ -1708,14 +1716,23 @@
               "request": {
                 "method": "GET",
                 "url": "{{baseUrl}}/api/v{{apiVersion}}/mobile/expenses/{{expenseId}}",
-                "description": "Includes expenseType, purchaseOrigin, purchaseKind, vatTag, vatInclusive, baseAmount, vatAmount, total, supplier fields, settlementBankCode, paymentConfirmedAt."
+                "description": "Expense detail. Includes review: { status: unsent|pending|resolved }. Default unsent. Lists do not include review."
+              }
+            },
+            {
+              "name": "Flag expense for consultant review *",
+              "request": {
+                "method": "POST",
+                "url": "{{baseUrl}}/api/v{{apiVersion}}/mobile/expenses/{{expenseId}}/review",
+                "description": "No body. Sets review.status to pending. 200 if already pending (same message). Does not demote resolved. 400 if resolved, voided/reversed, or no active consultant. Success: status + message only (data null)."
               }
             },
             {
               "name": "Get expense details *",
               "request": {
                 "method": "GET",
-                "url": "{{baseUrl}}/api/v{{apiVersion}}/mobile/expenses/{{expenseId}}/details"
+                "url": "{{baseUrl}}/api/v{{apiVersion}}/mobile/expenses/{{expenseId}}/details",
+                "description": "Alias of GET by id. Includes review: { status }."
               }
             },
             {

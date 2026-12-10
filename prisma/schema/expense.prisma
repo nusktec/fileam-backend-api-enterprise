@@ -47,6 +47,11 @@ model Expense {
   vatTag        String? @map("vat_tag")
   /** Optional link when the expense was synced from an inventory purchase. */
   inventoryItemId String? @map("inventory_item_id")
+  /**
+   * Consultant review flag: unsent | pending | resolved.
+   * Default unsent for every existing and new record.
+   */
+  reviewStatus  String    @default("unsent") @map("review_status")
   undoAt        DateTime? @map("undo_at")
   undoReason    String?   @map("undo_reason")
   reversingEntryId String? @map("reversing_entry_id")

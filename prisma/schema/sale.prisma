@@ -47,6 +47,11 @@ model Sale {
   assetSaleId    String? @unique @map("asset_sale_id")
   /** vatable | zero_rated | exempt */
   vatTag         String? @map("vat_tag")
+  /**
+   * Consultant review flag: unsent | pending | resolved.
+   * Default unsent for every existing and new record.
+   */
+  reviewStatus   String    @default("unsent") @map("review_status")
   undoAt         DateTime? @map("undo_at")
   undoReason     String?   @map("undo_reason")
   reversingEntryId String? @map("reversing_entry_id")

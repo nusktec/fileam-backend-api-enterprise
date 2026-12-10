@@ -12,6 +12,7 @@ import {
   deleteExpense,
   getExpenseUndoCheck,
   undoExpense,
+  flagExpenseForReview,
 } from "../controllers/expensesController";
 import { authenticate } from "../../middlewares/auth/authMiddleware";
 import { requireOnboardingComplete } from "../../middlewares/requireOnboardingComplete";
@@ -56,6 +57,7 @@ router.post(
   expenseUndoValidation,
   undoExpense,
 );
+router.post("/:id/review", validateIdParam, flagExpenseForReview);
 router.get("/:id/details", validateIdParam, getExpenseDetails);
 router.get("/:id/download-receipt", validateIdParam, downloadExpenseReceipt);
 router.patch(

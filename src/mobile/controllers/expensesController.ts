@@ -6,6 +6,7 @@ import { IRequest } from "../../interfaces/CustomRequest";
 import { getAuthUserId } from "../../utils/authHelpers";
 import { expensesService } from "../services/expensesService";
 import { expenseUndoService } from "../services/expenseUndoService";
+import { flagRecordForConsultantReview } from "../services/consultantReviewService";
 import { HttpReplyError } from "../../utils/httpReplyError";
 import { resolveSupplierFields } from "../../utils/directoryResolver";
 import { monetaryAmountLimitMessage } from "../../utils/monetaryAmount";
@@ -509,5 +510,29 @@ export const undoExpense = async (
     res
       .status(HttpStatusCode.INTERNAL_SERVER_ERROR)
       .json(outJson(false, "Failed to undo expense", null));
+  }
+};
+
+
+export const flagExpenseForReview = async (
+  req: IRequest,
+  res: Response,
+): Promise<void> => {
+  try {
+    const userId = getAuthUserId(req);
+    const expenseId = Array.isArray(req.params.id)
+      ? req.params.id[0]
+      : req.params.id;
+    const result = await flagRecordForConsultantReview({
+      kind: "expense",
+      userId,
+      recordId: expenseId!,
+    });
+    res.status(HttpStatusCode.OK).json(outJson(true, result.message, null));
+  } catch (error) {
+    if (replyExpenseError(res, error)) return;
+    res
+      .status(HttpStatusCode.INTERNAL_SERVER_ERROR)
+      .json(outJson(false, "Failed to flag expense for review", null));
   }
 };
