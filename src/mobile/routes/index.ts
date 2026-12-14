@@ -37,6 +37,7 @@ import employersRoutes from "./employersRoutes";
 import beneficiariesRoutes from "./beneficiariesRoutes";
 import whtRoutes from "./whtRoutes";
 import appVersionRoutes from "./appVersionRoutes";
+import transactionCommentsRoutes from "./transactionCommentsRoutes";
 
 const router = express.Router();
 
@@ -48,6 +49,7 @@ router.use("/consultant-requests", consultantRequestsRoutes);
 router.use("/consultants", consultantDirectoryRoutes);
 router.use("/sales", salesRoutes);
 router.use("/expenses", expensesRoutes);
+router.use("/transaction-comments", transactionCommentsRoutes);
 router.use("/tax-computation", taxComputationRoutes);
 router.use("/tax-payables", taxPayablesRoutes);
 router.use("/payments", paymentRecordsRoutes);

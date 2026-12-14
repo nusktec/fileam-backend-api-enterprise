@@ -6,6 +6,8 @@ import {
   RECORD_TYPES,
 } from "../features/constants";
 import { decimalToNumber, formatYmd } from "../features/utils";
+import { TRANSACTION_COMMENT_KIND } from "../../constants/transactionComments";
+import { transactionCommentsService } from "../../mobile/services/transactionCommentsService";
 
 type EvidenceItem = {
   id: string;
@@ -162,6 +164,21 @@ export const transactionDetailService = {
         text,
       },
     });
+
+    // Also upsert the mobile transaction-comment thread so the business
+    // owner sees the consultant message in Transaction Comments.
+    const kind =
+      parsed.recordType === RECORD_TYPES.EXPENSE
+        ? TRANSACTION_COMMENT_KIND.EXPENSE
+        : TRANSACTION_COMMENT_KIND.SALE;
+    await transactionCommentsService.appendConsultantMessage({
+      clientUserId,
+      kind,
+      transactionId: parsed.recordId,
+      consultantUserId: authorUserId,
+      text,
+    });
+
     return {
       id: row.id,
       text: row.text,

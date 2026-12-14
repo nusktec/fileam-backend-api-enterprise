@@ -198,4 +198,36 @@ export const ledgerService = {
       balance: normalizeMoneyAmount(totals.debit - totals.credit),
     }));
   },
+
+  /**
+   * Net (debit − credit) per account for live CASH_OPENING journals only
+   * (status POSTED). Used so current-assets can show owner-added cash under
+   * userAdded without also counting it in systemDerived.
+   */
+  async getPostedNetsByReferenceType(userId: string, referenceType: string) {
+    const entries = await prisma.ledgerEntry.findMany({
+      where: {
+        transaction: {
+          userId,
+          referenceType,
+          status: LEDGER_STATUS.POSTED,
+        },
+      },
+      select: {
+        accountCode: true,
+        debit: true,
+        credit: true,
+      },
+    });
+
+    const map = new Map<string, number>();
+    for (const entry of entries) {
+      const net =
+        (map.get(entry.accountCode) ?? 0) +
+        Number(entry.debit) -
+        Number(entry.credit);
+      map.set(entry.accountCode, net);
+    }
+    return map;
+  },
 };

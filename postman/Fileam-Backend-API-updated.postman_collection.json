@@ -409,6 +409,14 @@
     {
       "key": "adjustmentId",
       "value": ""
+    },
+    {
+      "key": "transactionCommentId",
+      "value": ""
+    },
+    {
+      "key": "transactionCommentMessageId",
+      "value": ""
     }
   ],
   "event": [
@@ -1682,6 +1690,74 @@
           "description": "Mobile sales / income. Optional vatTag (vatable|zero_rated|exempt). bankCode optional everywhere: Transfer confirm -> BANK or BANK:{bankCode}; Card -> CARD_SETTLEMENT or mapped bank. settlementBankCode stored when bankCode provided. Inventory sell and asset sale also sync rows here."
         },
         {
+          "name": "Transaction Comments *",
+          "item": [
+            {
+              "name": "List transaction comments *",
+              "request": {
+                "method": "GET",
+                "url": "{{baseUrl}}/api/v{{apiVersion}}/mobile/transaction-comments?status=all&page=1&limit=20",
+                "description": "Tabs use counts (full set). total/page are for the filtered status (all|unread|open|resolved). preview is last message; photo-only preview is exactly 'Sent a photo'."
+              },
+              "event": [
+                {
+                  "listen": "test",
+                  "script": {
+                    "type": "text/javascript",
+                    "exec": [
+                      "var j=pm.response.json();",
+                      "var list=(j.data&&j.data.comments)||[];",
+                      "if(j.status&&list[0]){pm.collectionVariables.set('transactionCommentId', list[0].id);}"
+                    ]
+                  }
+                }
+              ]
+            },
+            {
+              "name": "Get transaction comment thread *",
+              "request": {
+                "method": "GET",
+                "url": "{{baseUrl}}/api/v{{apiVersion}}/mobile/transaction-comments/{{transactionCommentId}}",
+                "description": "Open-chat call. unread \u2192 open before respond. messages newest first. messagesPage=1; messagesHasMore for older pages."
+              }
+            },
+            {
+              "name": "List older messages *",
+              "request": {
+                "method": "GET",
+                "url": "{{baseUrl}}/api/v{{apiVersion}}/mobile/transaction-comments/{{transactionCommentId}}/messages?page=2&limit=30",
+                "description": "Newest first. Page 1 is on the thread response."
+              }
+            },
+            {
+              "name": "Reply to transaction comment *",
+              "request": {
+                "method": "POST",
+                "header": [
+                  {
+                    "key": "Content-Type",
+                    "value": "application/json"
+                  }
+                ],
+                "body": {
+                  "mode": "raw",
+                  "raw": "{\"text\": \"Here is the receipt.\", \"imageUrl\": null}"
+                },
+                "url": "{{baseUrl}}/api/v{{apiVersion}}/mobile/transaction-comments/{{transactionCommentId}}/messages",
+                "description": "JSON only. One of text or imageUrl required (omit empty). imageUrl from POST /media/upload data.url. 400 if resolved. Sets thread open."
+              }
+            },
+            {
+              "name": "Resolve transaction comment *",
+              "request": {
+                "method": "POST",
+                "url": "{{baseUrl}}/api/v{{apiVersion}}/mobile/transaction-comments/{{transactionCommentId}}/resolve",
+                "description": "No body. Idempotent if already resolved. Returns list-shaped object with status resolved."
+              }
+            }
+          ]
+        },
+        {
           "name": "Expenses *",
           "item": [
             {
@@ -2185,7 +2261,7 @@
                 "method": "GET",
                 "header": [],
                 "url": "{{baseUrl}}/api/v{{apiVersion}}/mobile/assets/current-assets",
-                "description": "cash, bankBalances, inventory (live on-hand qty \u00d7 purchaseCost; active items only, excludes soft-deleted and zero-qty SKUs), accountsReceivable, prepayments. Inventory updates on sell, restock, adjustment in/out, and delete."
+                "description": "cash, bankBalances, inventory (live on-hand qty \u00d7 purchaseCost; active items only, excludes soft-deleted and zero-qty SKUs), accountsReceivable, prepayments. Inventory updates on sell, restock, adjustment in/out, and delete. Cash systemDerived excludes live CASH_OPENING so owner-added cash is only under userAdded (not double-counted)."
               }
             },
             {
@@ -2237,7 +2313,7 @@
                 "method": "GET",
                 "header": [],
                 "url": "{{baseUrl}}/api/v{{apiVersion}}/mobile/assets/non-current-assets",
-                "description": "purchaseCost, accumulatedDepreciation, netNonCurrentAssets (= purchaseCost \u2212 accumulatedDepreciation). total = netNonCurrentAssets. All 8 assetTypes always returned (even total 0); nested assets use NBV."
+                "description": "purchaseCost, accumulatedDepreciation, netNonCurrentAssets (= purchaseCost \u2212 accumulatedDepreciation). total = netNonCurrentAssets. All 8 assetTypes always returned (even total 0); nested assets use NBV. Cash systemDerived excludes live CASH_OPENING so owner-added cash is only under userAdded (not double-counted)."
               }
             },
             {

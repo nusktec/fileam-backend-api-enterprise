@@ -46,7 +46,7 @@ import {
 } from "./moduleSyncService";
 import { RECEIVABLE_TYPES } from "../../constants/receivables";
 import { cashBankService } from "./cashBankService";
-import { LEDGER_ACCOUNTS } from "../../constants/ledger";
+import { LEDGER_ACCOUNTS, LEDGER_REFERENCE_TYPES } from "../../constants/ledger";
 import { ledgerService } from "../../services/ledgerService";
 import {
   RECORD_UNDO_STATUS,
@@ -98,8 +98,16 @@ function isCashLedgerCode(code: string): boolean {
  * - Inventory: on-hand qty × purchaseCost (active items only; excludes soft-deleted)
  */
 async function buildCurrentAssetsSnapshot(userId: string) {
-  const [inventoryItems, unpaidSales, business, userCash, userBanks, receivableRows, ledgerBalances] =
-    await Promise.all([
+  const [
+    inventoryItems,
+    unpaidSales,
+    business,
+    userCash,
+    userBanks,
+    receivableRows,
+    ledgerBalances,
+    cashOpeningNets,
+  ] = await Promise.all([
       prisma.inventoryItem.findMany({
         where: { userId, deletedAt: null, quantity: { gt: 0 } },
       }),
@@ -121,6 +129,10 @@ async function buildCurrentAssetsSnapshot(userId: string) {
         orderBy: { createdAt: "desc" },
       }),
       ledgerService.getPostedBalances(userId),
+      ledgerService.getPostedNetsByReferenceType(
+        userId,
+        LEDGER_REFERENCE_TYPES.CASH_OPENING,
+      ),
     ]);
 
   const balanceByCode = new Map(
@@ -314,9 +326,14 @@ async function buildCurrentAssetsSnapshot(userId: string) {
       },
     };
 
+  // Owner "Added by you" cash is stored in cash_balances AND posted as
+  // CASH_OPENING to shared cash ledger accounts. Exclude live openings from
+  // systemDerived so the amount is not shown under "From business" or counted twice.
   const systemCashItems = ledgerBalances
-    .filter((row) => isCashLedgerCode(row.accountCode) && row.balance > 0)
+    .filter((row) => isCashLedgerCode(row.accountCode))
     .map((row) => {
+      const openingNet = cashOpeningNets.get(row.accountCode) ?? 0;
+      const amount = normalizeMoneyAmount(row.balance - openingNet);
       const labels = CASH_LEDGER_LABELS[row.accountCode] ?? {
         title: row.accountCode,
         subtitle: "Ledger cash balance",
@@ -325,10 +342,11 @@ async function buildCurrentAssetsSnapshot(userId: string) {
         id: `system-${row.accountCode.toLowerCase().replace(/_/g, "-")}`,
         title: labels.title,
         subtitle: labels.subtitle,
-        amount: normalizeMoneyAmount(row.balance),
+        amount,
         source: "system" as const,
       };
-    });
+    })
+    .filter((row) => row.amount > 0);
   const systemCashBalance = normalizeMoneyAmount(
     systemCashItems.reduce((s, r) => s + r.amount, 0),
   );
@@ -472,7 +490,7 @@ async function buildCurrentAssetsSnapshot(userId: string) {
     methodology: {
       ledgerCashTotal,
       ledgerBankTotal,
-      note: "Cash and bank totals are derived from posted double-entry ledger balances (BANK:{bankCode}, CARD_SETTLEMENT, CASH_ON_HAND, PETTY_CASH, OTHER_CASH). Transfer posts to the selected business bank account; Card posts to a mapped bank account or CARD_SETTLEMENT — both only after payment-status confirmation (PAID).",
+      note: "Cash systemDerived excludes live CASH_OPENING journals so owner-added cash appears only under userAdded. Bank totals skip user-owned BANK:{bankCode} accounts. Transfer/Card bank postings apply after payment-status confirmation (PAID).",
     },
   };
 }

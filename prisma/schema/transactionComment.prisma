@@ -1,0 +1,35 @@
+/** One comment thread per sale or expense for the business owner. */
+model TransactionCommentThread {
+  id            String   @id @default(uuid())
+  userId        String   @map("user_id")
+  /** sale | expense */
+  kind          String
+  /** Raw sale/expense id (same as GET /sales/{id} or GET /expenses/{id}). */
+  transactionId String   @map("transaction_id")
+  /** unread | open | resolved */
+  status        String   @default("unread")
+  createdAt     DateTime @default(now()) @map("created_at")
+  updatedAt     DateTime @updatedAt @map("updated_at")
+
+  messages TransactionCommentMessage[]
+
+  @@unique([userId, kind, transactionId])
+  @@index([userId, status, updatedAt])
+  @@map("transaction_comment_threads")
+}
+
+model TransactionCommentMessage {
+  id           String   @id @default(uuid())
+  threadId     String   @map("thread_id")
+  /** user | consultant */
+  sender       String
+  senderUserId String   @map("sender_user_id")
+  text         String?
+  imageUrl     String?  @map("image_url")
+  createdAt    DateTime @default(now()) @map("created_at")
+
+  thread TransactionCommentThread @relation(fields: [threadId], references: [id], onDelete: Cascade)
+
+  @@index([threadId, createdAt])
+  @@map("transaction_comment_messages")
+}
