@@ -43,6 +43,12 @@ import { enterpriseValidations } from "../../middlewares/validations/enterpriseV
 import { validations as userValidations } from "../../middlewares/validations/userValidation";
 import { authenticate } from "../../middlewares/auth/authMiddleware";
 import { requireClientId } from "../middlewares/requireClientId";
+import {
+  createClientSale,
+  createClientExpense,
+} from "../controllers/enterpriseClientTransactionsController";
+import { createSaleValidation } from "../../middlewares/validations/salesValidation";
+import { createExpenseValidation } from "../../middlewares/validations/expensesValidation";
 import { requireEnterpriseOnboardingComplete } from "../middlewares/requireEnterpriseOnboardingComplete";
 import enterpriseFeaturesRoutes from "../features/routes";
 
@@ -207,6 +213,25 @@ router.get(
   authenticate(),
   requireEnterpriseOnboardingComplete,
   getOverdueDeadlines,
+);
+
+router.post(
+  "/:clientId/sales",
+  authenticate(),
+  requireEnterpriseOnboardingComplete,
+  ...enterpriseValidations.validateClientIdParam,
+  requireClientId,
+  createSaleValidation,
+  createClientSale,
+);
+router.post(
+  "/:clientId/expenses",
+  authenticate(),
+  requireEnterpriseOnboardingComplete,
+  ...enterpriseValidations.validateClientIdParam,
+  requireClientId,
+  createExpenseValidation,
+  createClientExpense,
 );
 
 export default router;

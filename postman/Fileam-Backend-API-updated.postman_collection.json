@@ -6944,6 +6944,42 @@
                       }
                     },
                     {
+                      "name": "Create client sale",
+                      "request": {
+                        "method": "POST",
+                        "header": [
+                          {
+                            "key": "Content-Type",
+                            "value": "application/json"
+                          }
+                        ],
+                        "body": {
+                          "mode": "raw",
+                          "raw": "{\"amount\": 150000, \"description\": \"Consulting retainer\", \"category\": \"Services\", \"customerName\": \"Adebayo Stores\", \"paymentType\": \"Transfer\", \"date\": \"2026-12-20\", \"vatableIncome\": true, \"vatInclusive\": false, \"serviceIncome\": true}"
+                        },
+                        "url": "{{baseUrl}}/api/v{{apiVersion}}/enterprise/{{clientId}}/sales",
+                        "description": "Create a sale for a client (same payload/validation as POST /mobile/sales; records consultant as createdById). Also available at POST /enterprise/clients/{{clientId}}/sales."
+                      }
+                    },
+                    {
+                      "name": "Create client expense",
+                      "request": {
+                        "method": "POST",
+                        "header": [
+                          {
+                            "key": "Content-Type",
+                            "value": "application/json"
+                          }
+                        ],
+                        "body": {
+                          "mode": "raw",
+                          "raw": "{\"amount\": 45000, \"description\": \"Office supplies\", \"category\": \"Office Expenses\", \"expenseType\": \"OPEX\", \"supplierName\": \"Lagos Paper Co\", \"paymentType\": \"Transfer\", \"date\": \"2026-12-20\", \"vatInclusive\": false}"
+                        },
+                        "url": "{{baseUrl}}/api/v{{apiVersion}}/enterprise/{{clientId}}/expenses",
+                        "description": "Create an expense for a client (same payload/validation as POST /mobile/expenses; records consultant as createdById). Also available at POST /enterprise/clients/{{clientId}}/expenses."
+                      }
+                    },
+                    {
                       "name": "General ledger accounts",
                       "request": {
                         "method": "GET",

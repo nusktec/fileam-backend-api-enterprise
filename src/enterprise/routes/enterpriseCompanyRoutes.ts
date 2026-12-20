@@ -34,6 +34,12 @@ import {
 } from "../controllers/taxAdjustmentsController";
 import { getProfitability } from "../controllers/profitabilityReportController";
 import { listClientEvidence } from "../controllers/enterpriseEvidenceVaultController";
+import {
+  createClientSale,
+  createClientExpense,
+} from "../controllers/enterpriseClientTransactionsController";
+import { createSaleValidation } from "../../middlewares/validations/salesValidation";
+import { createExpenseValidation } from "../../middlewares/validations/expensesValidation";
 import { withPagination } from "../../middlewares/paginationMiddleware";
 import { enterpriseValidations } from "../../middlewares/validations/enterpriseValidation";
 
@@ -81,6 +87,8 @@ router.get("/tax-adjustments/:year", getTaxAdjustmentYear);
 
 router.get("/profitability", getProfitability);
 router.get("/evidence", withPagination("documentDate"), listClientEvidence);
+router.post("/sales", createSaleValidation, createClientSale);
+router.post("/expenses", createExpenseValidation, createClientExpense);
 router.post(
   "/transactions/:transactionId/comments",
   ...enterpriseValidations.validateTransactionComment,
