@@ -127,6 +127,10 @@ export const taxAdjustmentsService = {
       },
     });
 
+    await prisma.taxAdjustmentReview.deleteMany({
+      where: { clientUserId, taxYear },
+    });
+
     return {
       id: row.id,
       type: row.type,
@@ -155,10 +159,15 @@ export const taxAdjustmentsService = {
    */
   async yearSummary(clientUserId: string, taxYearRaw: unknown) {
     const taxYear = parseTaxYear(taxYearRaw);
-    const rows = await prisma.taxAdjustment.findMany({
-      where: { clientUserId, taxYear },
-      orderBy: { createdAt: "desc" },
-    });
+    const [rows, review] = await Promise.all([
+      prisma.taxAdjustment.findMany({
+        where: { clientUserId, taxYear },
+        orderBy: { createdAt: "desc" },
+      }),
+      prisma.taxAdjustmentReview.findUnique({
+        where: { clientUserId_taxYear: { clientUserId, taxYear } },
+      }),
+    ]);
     const confirmed = rows.filter((r) => r.status === "confirmed");
     const sumOf = (type: string) =>
       normalizeMoneyAmount(
@@ -184,6 +193,8 @@ export const taxAdjustmentsService = {
       netAdjustment,
       assessableProfit: normalizeMoneyAmount(profitBeforeTax + netAdjustment),
       finalTaxableProfit: normalizeMoneyAmount(computation.chargeableProfit),
+      reviewedAt: review?.reviewedAt.toISOString() ?? null,
+      reviewedBy: review?.reviewedBy ?? null,
     };
   },
 

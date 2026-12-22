@@ -16,6 +16,31 @@ function rejectPlusAliasEmail(field = "email") {
   });
 }
 
+const validateTwoFactorLoginRequest = [
+  check("email").trim().isEmail().withMessage("Enter a valid email"),
+  check("password")
+    .isLength({ min: 6 })
+    .withMessage("Password must be at least 6 characters long"),
+  check("code")
+    .trim()
+    .isLength({ min: 4, max: 10 })
+    .withMessage("Enter the verification code"),
+  handleValidation,
+];
+
+const validateTwoFactorCode = [
+  check("code")
+    .trim()
+    .isLength({ min: 4, max: 10 })
+    .withMessage("Enter the verification code"),
+  handleValidation,
+];
+
+const validateTwoFactorPassword = [
+  check("password").isString().notEmpty().withMessage("Password is required"),
+  handleValidation,
+];
+
 const validateLoginRequest = [
   check("email").trim().isEmail().withMessage("Enter a valid email"),
   check("password")
@@ -129,6 +154,9 @@ const validatePublicAccountDeletionRequest = [
 
 export const validations = {
   validateLoginRequest,
+  validateTwoFactorLoginRequest,
+  validateTwoFactorCode,
+  validateTwoFactorPassword,
   validateEmailVerificationRequest,
   validateEmailVerificationOTPRequest,
   registerUserValidation,

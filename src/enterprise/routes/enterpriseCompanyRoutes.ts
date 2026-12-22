@@ -23,6 +23,10 @@ import {
   getTransactionEvidence,
   getTransactionAuditLog,
   postTransactionComment,
+  patchTransactionCommentStatus,
+  markTransactionCommentsRead,
+  deleteTransactionComment,
+  patchTransactionReview,
 } from "../controllers/transactionDetailController";
 import {
   listTaxAdjustments,
@@ -93,6 +97,25 @@ router.post(
   "/transactions/:transactionId/comments",
   ...enterpriseValidations.validateTransactionComment,
   postTransactionComment,
+);
+router.patch(
+  "/transactions/:transactionId/comments/status",
+  ...enterpriseValidations.validateTransactionCommentStatus,
+  patchTransactionCommentStatus,
+);
+router.post(
+  "/transactions/:transactionId/comments/read",
+  markTransactionCommentsRead,
+);
+router.delete(
+  "/transactions/:transactionId/comments/:commentId",
+  ...enterpriseValidations.validateTransactionCommentIdParam,
+  deleteTransactionComment,
+);
+router.patch(
+  "/transactions/:transactionId/review",
+  ...enterpriseValidations.validateTransactionReviewUpdate,
+  patchTransactionReview,
 );
 router.patch(
   "/tax-configuration",

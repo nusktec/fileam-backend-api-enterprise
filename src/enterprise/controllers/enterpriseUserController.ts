@@ -46,7 +46,8 @@ export const updateProfile = async (
       state?: string;
       lga?: string;
       purpose?: string;
-      roleDescription?: string;
+      roleDescription?: string | null;
+      phoneNumber?: string | null;
       teamSize?: number;
       adminCount?: number;
       organizationName?: string;
@@ -64,6 +65,7 @@ export const updateProfile = async (
       lga: data.lga,
       purpose: data.purpose,
       roleDescription: data.roleDescription,
+      phoneNumber: data.phoneNumber,
       teamSize: data.teamSize,
       adminCount: data.adminCount,
       organizationName: data.organizationName,
@@ -116,6 +118,11 @@ export const updateConsultantBusiness = async (
       rcNumber?: string | null;
       yearOfIncorporation?: number | null;
       countryOfRegistration?: string;
+      tin?: string | null;
+      address?: string | null;
+      city?: string | null;
+      state?: string | null;
+      phoneNumber?: string | null;
     };
     const updated = await consultantProfileService.updateBusiness(userId, data);
     res
@@ -161,16 +168,16 @@ export const updateNotificationSettings = async (
       filingReminders,
       payersNotifications,
       complianceUpdates,
-      twoFactorEnabled,
       taxDeadline,
       filingConfirmations,
       weeklySummary,
     } = req.body ?? {};
+    // twoFactorEnabled is not accepted here: it changes only through
+    // POST /enterprise/auth/2fa/confirm (code verified) and /2fa/disable.
     const data = await userService.updateNotificationSettings(userId, {
       filingReminders,
       payersNotifications,
       complianceUpdates,
-      twoFactorEnabled,
       taxDeadline,
       filingConfirmations,
       weeklySummary,

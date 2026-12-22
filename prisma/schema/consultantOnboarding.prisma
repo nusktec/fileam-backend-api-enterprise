@@ -27,6 +27,13 @@ model ConsultantFirmIdentity {
   rcNumber              String?  @map("rc_number")
   yearOfIncorporation   Int?     @map("year_of_incorporation")
   countryOfRegistration String   @map("country_of_registration")
+  /** Firm Tax Identification Number, digits and dashes. */
+  tin                   String?  @map("tin")
+  address               String?  @map("address")
+  city                  String?  @map("city")
+  state                 String?  @map("state")
+  /** Same format as the user profile phone number (+234...). */
+  phoneNumber           String?  @map("phone_number")
   createdAt             DateTime @default(now()) @map("created_at")
   updatedAt             DateTime @updatedAt @map("updated_at")
 

@@ -12,6 +12,38 @@ function getSetPasswordUrl(code: string): string {
   return `${baseUrl}/enterprise/team-invite/accept?code=${code}`;
 }
 
+/** A pending invitation past its expiry is reported as `expired`. */
+function effectiveInvitationStatus(
+  status: "pending" | "accepted" | "expired",
+  expiresAt: Date,
+): "pending" | "accepted" | "expired" {
+  if (status === "pending" && expiresAt < new Date()) return "expired";
+  return status;
+}
+
+async function sendInvitationEmailFor(
+  consultantUserId: string,
+  invitation: { email: string; name: string; role: TeamMemberRole; code: string },
+) {
+  const consultant = await prisma.user.findUnique({
+    where: { id: consultantUserId },
+    select: { firstName: true, lastName: true, organizationName: true },
+  });
+  const inviterName =
+    consultant?.organizationName ??
+    ([consultant?.firstName, consultant?.lastName].filter(Boolean).join(" ") ||
+      "A team member");
+  const roleLabel =
+    invitation.role === "admin" ? "Admin" : "Consultant (records and filing)";
+  return sendTeamInvitationEmail(
+    invitation.email,
+    invitation.name,
+    inviterName,
+    roleLabel,
+    getSetPasswordUrl(invitation.code),
+  );
+}
+
 export const teamManagementService = {
   async inviteTeamMember(
     consultantUserId: string,
@@ -124,9 +156,13 @@ export const teamManagementService = {
         createdAt: true,
       },
     });
-    const pendingCount = invitations.filter((i) => i.status === "pending").length;
+    const rows = invitations.map((i) => ({
+      ...i,
+      status: effectiveInvitationStatus(i.status, i.expiresAt),
+    }));
+    const pendingCount = rows.filter((i) => i.status === "pending").length;
     return {
-      invitations,
+      invitations: rows,
       pendingCount,
     };
   },
@@ -252,5 +288,116 @@ export const teamManagementService = {
       role: m.role,
       joinedAt: m.createdAt,
     }));
+  },
+
+  /** Cancel a pending invitation owned by this consultant (deletes the row). */
+  async cancelInvitation(consultantUserId: string, invitationId: string) {
+    const invitation = await prisma.teamMemberInvitation.findFirst({
+      where: { id: invitationId, consultantUserId },
+    });
+    if (!invitation) {
+      return { success: false as const, status: 404, message: "Invitation not found" };
+    }
+    if (invitation.status === "accepted") {
+      return {
+        success: false as const,
+        status: 409,
+        message: "This invitation has already been accepted and cannot be cancelled",
+      };
+    }
+    await prisma.teamMemberInvitation.delete({ where: { id: invitation.id } });
+    return { success: true as const, data: { id: invitation.id, cancelled: true } };
+  },
+
+  /** Re-issue a pending or expired invitation: new code, new expiry, new email. */
+  async resendInvitation(consultantUserId: string, invitationId: string) {
+    const invitation = await prisma.teamMemberInvitation.findFirst({
+      where: { id: invitationId, consultantUserId },
+    });
+    if (!invitation) {
+      return { success: false as const, status: 404, message: "Invitation not found" };
+    }
+    if (invitation.status === "accepted") {
+      return {
+        success: false as const,
+        status: 409,
+        message: "This invitation has already been accepted",
+      };
+    }
+    const code = RandomAscii(CODE_LENGTH);
+    const expiresAt = new Date();
+    expiresAt.setDate(expiresAt.getDate() + INVITATION_EXPIRY_DAYS);
+    const updated = await prisma.teamMemberInvitation.update({
+      where: { id: invitation.id },
+      data: { code, expiresAt, status: "pending" },
+    });
+    const emailResult = await sendInvitationEmailFor(consultantUserId, updated);
+    if (!emailResult.success) {
+      return {
+        success: false as const,
+        status: 502,
+        message: "Invitation was renewed but the email could not be sent",
+      };
+    }
+    return {
+      success: true as const,
+      data: {
+        id: updated.id,
+        email: updated.email,
+        name: updated.name,
+        role: updated.role,
+        status: "pending" as const,
+        expiresAt: updated.expiresAt,
+      },
+    };
+  },
+
+  /** Change a member's role. `id` is the ConsultantTeamMember row id. */
+  async updateTeamMemberRole(
+    consultantUserId: string,
+    memberRowId: string,
+    role: TeamMemberRole,
+  ) {
+    const member = await prisma.consultantTeamMember.findFirst({
+      where: { id: memberRowId, consultantUserId },
+      include: {
+        member: { select: { id: true, email: true, firstName: true, lastName: true } },
+      },
+    });
+    if (!member) {
+      return { success: false as const, status: 404, message: "Team member not found" };
+    }
+    const updated = await prisma.consultantTeamMember.update({
+      where: { id: member.id },
+      data: { role },
+      include: {
+        member: { select: { id: true, email: true, firstName: true, lastName: true } },
+      },
+    });
+    return {
+      success: true as const,
+      data: {
+        id: updated.id,
+        userId: updated.member.id,
+        email: updated.member.email,
+        name:
+          `${updated.member.firstName} ${updated.member.lastName}`.trim() ||
+          updated.member.email,
+        role: updated.role,
+        joinedAt: updated.createdAt,
+      },
+    };
+  },
+
+  /** Remove a member; their access to this consultant workspace ends. */
+  async removeTeamMember(consultantUserId: string, memberRowId: string) {
+    const member = await prisma.consultantTeamMember.findFirst({
+      where: { id: memberRowId, consultantUserId },
+    });
+    if (!member) {
+      return { success: false as const, status: 404, message: "Team member not found" };
+    }
+    await prisma.consultantTeamMember.delete({ where: { id: member.id } });
+    return { success: true as const, data: { id: member.id, removed: true } };
   },
 };

@@ -1,5 +1,10 @@
-import { check, param } from "express-validator";
+import { check, param, query } from "express-validator";
 import { handleValidation } from "../errorHandler";
+import {
+  COMMENT_ATTACHMENT_TYPES,
+  FLAGGED_STATUS,
+  FLAGGED_TAGS,
+} from "../../constants/flaggedTransactions";
 import { filingTaxTypeService } from "../../enterprise/services/filingTaxTypeService";
 
 // ---- Company & Invitation (top-level protected routes) ----
@@ -195,18 +200,107 @@ const validateTaxConfiguration = [
 
 const validateTransactionComment = [
   check("text")
-    .exists({ checkNull: true })
-    .withMessage("text is required")
-    .bail()
+    .optional({ nullable: true })
     .isString()
     .withMessage("text must be a string")
     .bail()
     .trim()
-    .notEmpty()
-    .withMessage("text is required")
-    .bail()
     .isLength({ max: 2000 })
     .withMessage("text must be at most 2000 characters"),
+  check("text").custom((_value, { req }) => {
+    const body = req.body as { text?: unknown; attachmentUrl?: unknown };
+    const hasText = typeof body.text === "string" && body.text.trim().length > 0;
+    const hasFile =
+      typeof body.attachmentUrl === "string" && body.attachmentUrl.trim().length > 0;
+    if (!hasText && !hasFile) {
+      throw new Error("text is required when there is no attachment");
+    }
+    return true;
+  }),
+  check("attachmentUrl")
+    .optional({ nullable: true })
+    .isString()
+    .bail()
+    .isURL({ protocols: ["https"], require_protocol: true })
+    .withMessage("attachmentUrl must be an https link")
+    .bail()
+    .isLength({ max: 2000 })
+    .withMessage("attachmentUrl is too long"),
+  check("attachmentName")
+    .optional({ nullable: true })
+    .isString()
+    .trim()
+    .isLength({ max: 255 })
+    .withMessage("attachmentName must be at most 255 characters"),
+  check("attachmentType")
+    .optional({ nullable: true })
+    .custom((v) => {
+      if (v === null || v === undefined || v === "") return true;
+      return (COMMENT_ATTACHMENT_TYPES as readonly string[]).includes(String(v));
+    })
+    .withMessage("attachmentType must be an image, PDF or Office file type"),
+  handleValidation,
+];
+
+const validateTransactionCommentStatus = [
+  check("status")
+    .isIn(["open", "resolved"])
+    .withMessage("status must be open or resolved"),
+  handleValidation,
+];
+
+const validateTransactionCommentIdParam = [
+  param("commentId").notEmpty().withMessage("commentId is required"),
+  handleValidation,
+];
+
+const validateTransactionReviewUpdate = [
+  check("status")
+    .isIn(["reviewed"])
+    .withMessage("status must be reviewed"),
+  check("note")
+    .optional({ nullable: true })
+    .isString()
+    .isLength({ max: 500 })
+    .withMessage("note must be at most 500 characters"),
+  handleValidation,
+];
+
+const validateFlaggedTransactionsQuery = [
+  query("status")
+    .optional()
+    .isIn(["open", "awaiting_client", "resolved"])
+    .withMessage("status must be open, awaiting_client or resolved"),
+  query("tag")
+    .optional()
+    .isIn([...FLAGGED_TAGS])
+    .withMessage("tag must be one of the listed reasons"),
+  query("clientId").optional().isUUID().withMessage("clientId must be a valid UUID"),
+  query("q").optional().isString().isLength({ max: 200 }),
+  query("page").optional().isInt({ min: 1 }).withMessage("page must be 1 or more"),
+  query("limit")
+    .optional()
+    .isInt({ min: 1, max: 100 })
+    .withMessage("limit must be between 1 and 100"),
+  handleValidation,
+];
+
+const validateFlaggedTransactionIdParam = [
+  param("id").isUUID().withMessage("Flagged transaction ID must be a valid UUID"),
+  handleValidation,
+];
+
+const validateFlaggedTransactionUpdate = [
+  check("status")
+    .optional()
+    .isIn([FLAGGED_STATUS.OPEN, FLAGGED_STATUS.RESOLVED, FLAGGED_STATUS.AWAITING_CLIENT])
+    .withMessage("status must be open or resolved"),
+  check("resolutionNote")
+    .optional({ nullable: true })
+    .isString()
+    .isLength({ max: 500 })
+    .withMessage("resolutionNote must be at most 500 characters"),
+  check("read").optional().isBoolean().withMessage("read must be true or false"),
   handleValidation,
 ];
 
@@ -394,6 +488,18 @@ const validateRejectDocument = [
   handleValidation,
 ];
 
+const validateTeamMemberIdParam = [
+  param("id").isUUID().withMessage("Team member ID must be a valid UUID"),
+  handleValidation,
+];
+
+const validateUpdateTeamMemberRole = [
+  check("role")
+    .isIn(["admin", "consultant"])
+    .withMessage("role must be admin or consultant"),
+  handleValidation,
+];
+
 const validateInviteTeamMember = [
   check("name")
     .trim()
@@ -420,6 +526,43 @@ const validateUpdateConsultantBusiness = [
   check("rcNumber").optional().trim().isString(),
   check("yearOfIncorporation").optional().isInt({ min: 1900, max: 2100 }),
   check("countryOfRegistration").optional().trim().isString(),
+  check("tin")
+    .optional({ nullable: true })
+    .custom((v) => {
+      if (v === null || v === "") return true;
+      if (typeof v !== "string" || !/^[0-9-]{4,20}$/.test(v.trim())) {
+        throw new Error("tin must contain only digits and dashes, e.g. 12345678-0001");
+      }
+      return true;
+    }),
+  check("address")
+    .optional({ nullable: true })
+    .isString()
+    .isLength({ max: 255 })
+    .withMessage("address must be at most 255 characters"),
+  check("city")
+    .optional({ nullable: true })
+    .isString()
+    .isLength({ max: 100 })
+    .withMessage("city must be at most 100 characters"),
+  check("state")
+    .optional({ nullable: true })
+    .isString()
+    .isLength({ max: 100 })
+    .withMessage("state must be a Nigerian state name"),
+  check("phoneNumber")
+    .optional({ nullable: true })
+    .custom((v) => {
+      if (v === null || v === "") return true;
+      if (typeof v !== "string") throw new Error("phoneNumber must be a string");
+      if (!/^\+\d{8,15}$/.test(v)) {
+        throw new Error("phoneNumber must start with + and have 8 to 15 digits");
+      }
+      if (v.startsWith("+234") && !/^\+234\d{10}$/.test(v)) {
+        throw new Error("Nigerian phoneNumber must be +234 followed by exactly 10 digits");
+      }
+      return true;
+    }),
   handleValidation,
 ];
 
@@ -456,6 +599,8 @@ export const enterpriseValidations = {
   validateFilingIdParam,
   validateInvoiceIdParam,
   validateInvitationIdParam,
+  validateTeamMemberIdParam,
+  validateUpdateTeamMemberRole,
   validateUpdateBusinessProfile,
   validateClientBusinessProfile,
   validateClientContact,
@@ -464,6 +609,12 @@ export const enterpriseValidations = {
   validateSubmitVatFiling,
   validateTaxConfiguration,
   validateTransactionComment,
+  validateTransactionCommentStatus,
+  validateTransactionCommentIdParam,
+  validateTransactionReviewUpdate,
+  validateFlaggedTransactionsQuery,
+  validateFlaggedTransactionIdParam,
+  validateFlaggedTransactionUpdate,
   validateUpgradeSubscription,
   validateCalculateVat,
   validateSubmitVatReturn,

@@ -52,6 +52,7 @@ export async function getGlobalDashboard(consultantUserId: string) {
       potentialTaxSavings: { value: 0, thisWeek: 0 },
       complianceRiskAlert: {
         level: "low" as const,
+        count: 0,
         message: "No clients yet",
         thisWeek: 0,
       },
@@ -162,6 +163,7 @@ export async function getGlobalDashboard(consultantUserId: string) {
     potentialTaxSavings: { value: potentialTaxSavings, thisWeek: potentialTaxSavingsThisWeek },
     complianceRiskAlert: {
       level: complianceLevel,
+      count: complianceRiskCount,
       message: complianceMessage,
       thisWeek: complianceRiskThisWeek,
     },

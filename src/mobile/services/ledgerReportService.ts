@@ -9,6 +9,8 @@ import {
   type ChartAccount,
 } from "../../constants/chartOfAccounts";
 import {
+  LEDGER_ACCOUNT_NAMES,
+  LEDGER_ACCOUNTS,
   LEDGER_BOOKS_STATUSES,
   LEDGER_REFERENCE_TYPES,
 } from "../../constants/ledger";
@@ -255,6 +257,69 @@ function buildTrialBalanceSections(movements: Map<string, ChartMovement>) {
   return { sections, totals };
 }
 
+/** Ledger equity accounts shown in the trial balance (not part of the numeric chart). */
+const EQUITY_TB_ACCOUNTS: Array<{ code: string; normalDebit: boolean }> = [
+  { code: LEDGER_ACCOUNTS.SHARE_CAPITAL, normalDebit: false },
+  { code: LEDGER_ACCOUNTS.OWNER_CAPITAL, normalDebit: false },
+  { code: LEDGER_ACCOUNTS.OTHER_EQUITY, normalDebit: false },
+  { code: LEDGER_ACCOUNTS.OWNER_DRAWINGS, normalDebit: true },
+];
+
+function sidesForNet(netDebitMinusCredit: number, normalDebit: boolean) {
+  const amount = normalizeMoneyAmount(Math.abs(netDebitMinusCredit));
+  if (amount === 0) return { debit: 0, credit: 0 };
+  const onDebit = normalDebit ? netDebitMinusCredit >= 0 : netDebitMinusCredit > 0;
+  return onDebit ? { debit: amount, credit: 0 } : { debit: 0, credit: amount };
+}
+
+/**
+ * Equity for the trial balance. Ledger equity balances run to the period end.
+ * Retained Earnings is the net of profit-and-loss entries dated before the
+ * P&L window (prior financial years). If the books already close prior years
+ * to equity, that net is zero, so nothing is counted twice.
+ */
+function buildEquitySection(
+  closingEntries: RawEntry[],
+  priorPl: Map<string, ChartMovement>,
+) {
+  const lines = EQUITY_TB_ACCOUNTS.map(({ code, normalDebit }) => {
+    const net = normalizeMoneyAmount(
+      closingEntries
+        .filter((e) => e.accountCode === code)
+        .reduce((s, e) => s + e.debit - e.credit, 0),
+    );
+    const sides = sidesForNet(net, normalDebit);
+    return {
+      code,
+      name: LEDGER_ACCOUNT_NAMES[code] ?? code,
+      type: "equity" as const,
+      debit: sides.debit,
+      credit: sides.credit,
+    };
+  });
+
+  let priorProfitNet = 0;
+  for (const mv of priorPl.values()) {
+    if (mv.account.reportClass === "profit_and_loss") {
+      priorProfitNet += mv.netDebitMinusCredit;
+    }
+  }
+  const retained = sidesForNet(normalizeMoneyAmount(priorProfitNet), false);
+  lines.push({
+    code: "RETAINED_EARNINGS",
+    name: "Retained Earnings (prior years)",
+    type: "equity" as const,
+    debit: retained.debit,
+    credit: retained.credit,
+  });
+
+  const debit = normalizeMoneyAmount(lines.reduce((s, l) => s + l.debit, 0));
+  const credit = normalizeMoneyAmount(lines.reduce((s, l) => s + l.credit, 0));
+  return {
+    section: { type: "equity", label: "Equity", debit, credit, lines },
+  };
+}
+
 function periodPayload(period: LedgerPeriod) {
   return {
     type: period.type,
@@ -475,20 +540,45 @@ export const ledgerReportService = {
     };
   },
 
+  /**
+   * Trial balance as at the period end. Balance sheet accounts are running
+   * balances up to the end date. Revenue and expenses run from the start of the
+   * financial year (January) to the end date, so a month balances the same way
+   * the year does (a month used to show only that month's profit).
+   */
   async getTrialBalance(userId: string, period: LedgerPeriod) {
-    const [bsClosingEntries, plPeriodEntries] = await Promise.all([
-      fetchBookEntries(userId, { to: period.end }),
-      fetchBookEntries(userId, { from: period.start, to: period.end }),
-    ]);
+    const plFrom =
+      period.type === "month"
+        ? new Date(Date.UTC(period.year, 0, 1))
+        : period.start;
+    const priorTo = new Date(plFrom.getTime() - 1);
+    const [bsClosingEntries, plPeriodEntries, priorPlEntries] =
+      await Promise.all([
+        fetchBookEntries(userId, { to: period.end }),
+        fetchBookEntries(userId, { from: plFrom, to: period.end }),
+        fetchBookEntries(userId, { to: priorTo }),
+      ]);
 
     const combined = combineMovements(
       aggregateToChart(bsClosingEntries),
       aggregateToChart(plPeriodEntries),
       (account) => account.reportClass === "balance_sheet",
     );
-    const { sections, totals } = buildTrialBalanceSections(combined);
+    const built = buildTrialBalanceSections(combined);
+    const equity = buildEquitySection(
+      bsClosingEntries,
+      aggregateToChart(priorPlEntries),
+    );
+    const sections = [...built.sections, equity.section];
+    const totals = {
+      debit: normalizeMoneyAmount(built.totals.debit + equity.section.debit),
+      credit: normalizeMoneyAmount(built.totals.credit + equity.section.credit),
+    };
+    const difference = normalizeMoneyAmount(totals.debit - totals.credit);
     return {
       period: periodPayload(period),
+      balanced: difference === 0,
+      difference,
       totals,
       sections,
     };

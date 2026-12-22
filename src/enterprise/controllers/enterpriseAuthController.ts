@@ -11,6 +11,7 @@ import {
   revokeRefreshToken,
   verifyTokenIgnoringExpiry,
   endSession,
+  sessionInactivityCutoff,
 } from "../../utils/jwt";
 import { authService } from "../../mobile/services/authService";
 import { userService } from "../../mobile/services/userService";
@@ -21,7 +22,7 @@ import type { Prisma } from "@prisma/client";
 import {
   clientIp,
   deviceFromUserAgent,
-  locationFromIp,
+  locationFromRequest,
 } from "../features/utils";
 
 const ENTERPRISE_FIRST_STEP = "company_creation";
@@ -36,6 +37,84 @@ async function getConsultantOnboardingTokenForUser(
   return session ? generateConsultantOnboardingToken(session.id) : null;
 }
 
+/** Email one-time code types for two-factor authentication (stored in email_verifications). */
+export const TWO_FACTOR_LOGIN_TYPE = "2fa_login";
+export const TWO_FACTOR_ENABLE_TYPE = "2fa_enable";
+
+/** True when the email has an unused code of this type that matches. */
+async function checkTwoFactorCode(
+  email: string,
+  code: string,
+  type: string,
+): Promise<boolean> {
+  const record = await prisma.emailVerification.findUnique({
+    where: { email },
+    select: { type: true },
+  });
+  if (!record || record.type !== type) return false;
+  const result = await EmailVerificationService.verifyOtp(email, code);
+  return result.success;
+}
+
+type LoginUser = NonNullable<
+  Awaited<ReturnType<typeof authService.findUserByEmail>>
+>;
+
+/** Creates the refresh session and answers with tokens (shared by login and login/2fa). */
+async function issueLoginSession(
+  req: Request,
+  res: Response,
+  user: LoginUser,
+): Promise<void> {
+  const refreshToken = generateRefreshToken();
+  const ua = req.headers["user-agent"];
+  const ip = clientIp(req);
+  const session = await saveRefreshToken(user.id, refreshToken, undefined, {
+    userAgent: typeof ua === "string" ? ua : null,
+    ipAddress: ip || null,
+    device: deviceFromUserAgent(typeof ua === "string" ? ua : null),
+    location: locationFromRequest(req),
+  });
+  const accessToken = generateAccessToken(user.id, session.id);
+
+  const payload = authService.buildAuthUserPayload(user);
+  const enterpriseComplete =
+    (user as { enterpriseOnboardingComplete?: boolean })
+      .enterpriseOnboardingComplete ?? false;
+  const rawStep = (user as { enterpriseOnboardingStep?: string | null })
+    .enterpriseOnboardingStep;
+  const enterpriseStep = enterpriseComplete
+    ? "complete"
+    : (rawStep ?? ENTERPRISE_FIRST_STEP);
+
+  const responseData: {
+    accessToken: string;
+    refreshToken: string;
+    user: ReturnType<typeof authService.buildAuthUserPayload>;
+    enterpriseOnboardingComplete: boolean;
+    enterpriseOnboardingStep: string;
+    onboardingToken?: string;
+    consultantOnboardingToken?: string;
+  } = {
+    accessToken,
+    refreshToken,
+    user: payload,
+    enterpriseOnboardingComplete: enterpriseComplete,
+    enterpriseOnboardingStep: enterpriseStep,
+  };
+  if (!enterpriseComplete) {
+    const consultantToken = await getConsultantOnboardingTokenForUser(
+      user.id,
+    );
+    if (consultantToken)
+      responseData.consultantOnboardingToken = consultantToken;
+  }
+
+  res
+    .status(HttpStatusCode.OK)
+    .json(outJson(true, "Login successful", responseData));
+}
+
 export const login = async (req: Request, res: Response): Promise<void> => {
   const data = matchedData(req, { locations: ["body"] }) as {
     email: string;
@@ -46,8 +125,8 @@ export const login = async (req: Request, res: Response): Promise<void> => {
     const user = await authService.findUserByEmail(data.email);
     if (!user) {
       res
-        .status(HttpStatusCode.NOT_FOUND)
-        .json(outJson(false, "User not found", null));
+        .status(HttpStatusCode.UNAUTHORIZED)
+        .json(outJson(false, "Invalid email or password", null));
       return;
     }
 
@@ -58,7 +137,7 @@ export const login = async (req: Request, res: Response): Promise<void> => {
     if (!isMatch) {
       res
         .status(HttpStatusCode.UNAUTHORIZED)
-        .json(outJson(false, "Invalid credentials", null));
+        .json(outJson(false, "Invalid email or password", null));
       return;
     }
 
@@ -69,53 +148,28 @@ export const login = async (req: Request, res: Response): Promise<void> => {
       return;
     }
 
-    const refreshToken = generateRefreshToken();
-    const ua = req.headers["user-agent"];
-    const ip = clientIp(req);
-    const session = await saveRefreshToken(user.id, refreshToken, undefined, {
-      userAgent: typeof ua === "string" ? ua : null,
-      ipAddress: ip || null,
-      device: deviceFromUserAgent(typeof ua === "string" ? ua : null),
-      location: locationFromIp(ip),
-    });
-    const accessToken = generateAccessToken(user.id, session.id);
-
-    const payload = authService.buildAuthUserPayload(user);
-    const enterpriseComplete =
-      (user as { enterpriseOnboardingComplete?: boolean })
-        .enterpriseOnboardingComplete ?? false;
-    const rawStep = (user as { enterpriseOnboardingStep?: string | null })
-      .enterpriseOnboardingStep;
-    const enterpriseStep = enterpriseComplete
-      ? "complete"
-      : (rawStep ?? ENTERPRISE_FIRST_STEP);
-
-    const responseData: {
-      accessToken: string;
-      refreshToken: string;
-      user: ReturnType<typeof authService.buildAuthUserPayload>;
-      enterpriseOnboardingComplete: boolean;
-      enterpriseOnboardingStep: string;
-      onboardingToken?: string;
-      consultantOnboardingToken?: string;
-    } = {
-      accessToken,
-      refreshToken,
-      user: payload,
-      enterpriseOnboardingComplete: enterpriseComplete,
-      enterpriseOnboardingStep: enterpriseStep,
-    };
-    if (!enterpriseComplete) {
-      const consultantToken = await getConsultantOnboardingTokenForUser(
-        user.id,
+    if (user.twoFactorEnabled) {
+      const sent = await EmailVerificationService.generateAndSendOtp(
+        user.email,
+        user.firstName,
+        TWO_FACTOR_LOGIN_TYPE,
       );
-      if (consultantToken)
-        responseData.consultantOnboardingToken = consultantToken;
+      if (!sent.success) {
+        res
+          .status(HttpStatusCode.INTERNAL_SERVER_ERROR)
+          .json(outJson(false, "Failed to send verification code", null));
+        return;
+      }
+      res.status(HttpStatusCode.OK).json(
+        outJson(true, "Verification code sent", {
+          twoFactorRequired: true,
+          expiresIn: "10 minutes",
+        }),
+      );
+      return;
     }
 
-    res
-      .status(HttpStatusCode.OK)
-      .json(outJson(true, "Login successful", responseData));
+    await issueLoginSession(req, res, user);
   } catch (error) {
     res
       .status(HttpStatusCode.INTERNAL_SERVER_ERROR)
@@ -190,6 +244,17 @@ export const refreshToken = async (
       return;
     }
 
+    const lastSeen = tokenRecord.lastActiveAt ?? tokenRecord.createdAt;
+    if (lastSeen < sessionInactivityCutoff()) {
+      await revokeRefreshToken(token, tokenRecord.user.id);
+      res
+        .status(HttpStatusCode.UNAUTHORIZED)
+        .json(
+          outJson(false, "Session expired after 30 days of inactivity. Please log in again.", null),
+        );
+      return;
+    }
+
     const newRefreshToken = generateRefreshToken();
     await revokeRefreshToken(token, tokenRecord.user.id);
     const ua = req.headers["user-agent"];
@@ -202,7 +267,7 @@ export const refreshToken = async (
         userAgent: typeof ua === "string" ? ua : null,
         ipAddress: ip || null,
         device: deviceFromUserAgent(typeof ua === "string" ? ua : null),
-        location: locationFromIp(ip),
+        location: locationFromRequest(req),
       },
     );
     const newAccessToken = generateAccessToken(
@@ -260,11 +325,16 @@ export const forgotPassword = async (
     const data = matchedData(req, { locations: ["body"] }) as { email: string };
     const { email } = data;
 
+    const genericResetMsg =
+      "If an account exists for this email, we have sent a reset code";
     const user = await authService.findUserByEmail(email);
     if (!user) {
-      res
-        .status(HttpStatusCode.NOT_FOUND)
-        .json(outJson(false, "User with this email does not exist", null));
+      res.status(HttpStatusCode.OK).json(
+        outJson(true, genericResetMsg, {
+          message: genericResetMsg,
+          expiresIn: "10 minutes",
+        }),
+      );
       return;
     }
 
@@ -275,8 +345,8 @@ export const forgotPassword = async (
 
     if (result.success) {
       res.status(HttpStatusCode.OK).json(
-        outJson(true, "Password reset code sent to your email.", {
-          message: "Check your email for the reset code",
+        outJson(true, genericResetMsg, {
+          message: genericResetMsg,
           expiresIn: "10 minutes",
         }),
       );
@@ -409,6 +479,170 @@ export const changePassword = async (
     res
       .status(HttpStatusCode.OK)
       .json(outJson(true, "Password changed successfully", null));
+  } catch (error) {
+    res
+      .status(HttpStatusCode.INTERNAL_SERVER_ERROR)
+      .json(outJson(false, "Server error", null));
+  }
+};
+
+/**
+ * POST /enterprise/auth/login/2fa — second step when two-factor is on.
+ * Re-checks the password, then the emailed code, then issues the session.
+ */
+export const loginWithTwoFactor = async (
+  req: Request,
+  res: Response,
+): Promise<void> => {
+  try {
+    const { email, password, code } = matchedData(req, {
+      locations: ["body"],
+    }) as { email: string; password: string; code: string };
+
+    const user = await authService.findUserByEmail(email);
+    const passwordOk =
+      !!user && (await authService.validatePassword(password, user.password));
+    if (!user || !passwordOk || !user.verified || !user.twoFactorEnabled) {
+      res
+        .status(HttpStatusCode.UNAUTHORIZED)
+        .json(outJson(false, "Invalid email, password, or code", null));
+      return;
+    }
+
+    const codeOk = await checkTwoFactorCode(
+      user.email,
+      code,
+      TWO_FACTOR_LOGIN_TYPE,
+    );
+    if (!codeOk) {
+      res
+        .status(HttpStatusCode.UNAUTHORIZED)
+        .json(outJson(false, "Invalid or expired verification code", null));
+      return;
+    }
+
+    await issueLoginSession(req, res, user);
+  } catch (error) {
+    res
+      .status(HttpStatusCode.INTERNAL_SERVER_ERROR)
+      .json(outJson(false, "Server error", null));
+  }
+};
+
+/** POST /enterprise/auth/2fa/enable — emails a code to confirm turning two-factor on. */
+export const requestTwoFactorEnable = async (
+  req: IRequest,
+  res: Response,
+): Promise<void> => {
+  try {
+    const user = await prisma.user.findUnique({
+      where: { id: getAuthUserId(req) },
+      select: { email: true, firstName: true, twoFactorEnabled: true },
+    });
+    if (!user) {
+      res.status(HttpStatusCode.NOT_FOUND).json(outJson(false, "User not found", null));
+      return;
+    }
+    if (user.twoFactorEnabled) {
+      res
+        .status(HttpStatusCode.BAD_REQUEST)
+        .json(outJson(false, "Two-factor authentication is already enabled", null));
+      return;
+    }
+    const sent = await EmailVerificationService.generateAndSendOtp(
+      user.email,
+      user.firstName,
+      TWO_FACTOR_ENABLE_TYPE,
+    );
+    if (!sent.success) {
+      res
+        .status(HttpStatusCode.INTERNAL_SERVER_ERROR)
+        .json(outJson(false, "Failed to send verification code", null));
+      return;
+    }
+    res.status(HttpStatusCode.OK).json(
+      outJson(true, "Verification code sent to your email", { expiresIn: "10 minutes" }),
+    );
+  } catch (error) {
+    res
+      .status(HttpStatusCode.INTERNAL_SERVER_ERROR)
+      .json(outJson(false, "Server error", null));
+  }
+};
+
+/** POST /enterprise/auth/2fa/confirm — { code } turns two-factor on. */
+export const confirmTwoFactorEnable = async (
+  req: IRequest,
+  res: Response,
+): Promise<void> => {
+  try {
+    const { code } = matchedData(req, { locations: ["body"] }) as { code: string };
+    const user = await prisma.user.findUnique({
+      where: { id: getAuthUserId(req) },
+      select: { email: true, twoFactorEnabled: true },
+    });
+    if (!user) {
+      res.status(HttpStatusCode.NOT_FOUND).json(outJson(false, "User not found", null));
+      return;
+    }
+    if (user.twoFactorEnabled) {
+      res
+        .status(HttpStatusCode.BAD_REQUEST)
+        .json(outJson(false, "Two-factor authentication is already enabled", null));
+      return;
+    }
+    const ok = await checkTwoFactorCode(user.email, code, TWO_FACTOR_ENABLE_TYPE);
+    if (!ok) {
+      res
+        .status(HttpStatusCode.UNAUTHORIZED)
+        .json(outJson(false, "Invalid or expired verification code", null));
+      return;
+    }
+    await prisma.user.update({
+      where: { id: getAuthUserId(req) },
+      data: { twoFactorEnabled: true },
+    });
+    res
+      .status(HttpStatusCode.OK)
+      .json(outJson(true, "Two-factor authentication enabled", { twoFactorEnabled: true }));
+  } catch (error) {
+    res
+      .status(HttpStatusCode.INTERNAL_SERVER_ERROR)
+      .json(outJson(false, "Server error", null));
+  }
+};
+
+/** POST /enterprise/auth/2fa/disable — { password } turns two-factor off. */
+export const disableTwoFactor = async (
+  req: IRequest,
+  res: Response,
+): Promise<void> => {
+  try {
+    const { password } = matchedData(req, { locations: ["body"] }) as {
+      password: string;
+    };
+    const user = await prisma.user.findUnique({
+      where: { id: getAuthUserId(req) },
+      select: { password: true, twoFactorEnabled: true },
+    });
+    if (!user) {
+      res.status(HttpStatusCode.NOT_FOUND).json(outJson(false, "User not found", null));
+      return;
+    }
+    const passwordOk = await authService.validatePassword(password, user.password);
+    if (!passwordOk) {
+      res
+        .status(HttpStatusCode.UNAUTHORIZED)
+        .json(outJson(false, "Password is incorrect", null));
+      return;
+    }
+    await prisma.user.update({
+      where: { id: getAuthUserId(req) },
+      data: { twoFactorEnabled: false },
+    });
+    res
+      .status(HttpStatusCode.OK)
+      .json(outJson(true, "Two-factor authentication disabled", { twoFactorEnabled: false }));
   } catch (error) {
     res
       .status(HttpStatusCode.INTERNAL_SERVER_ERROR)

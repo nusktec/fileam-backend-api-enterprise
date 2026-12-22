@@ -24,7 +24,20 @@ const updateProfileValidation = [
   check("state").optional().isString(),
   check("lga").optional().isString(),
   check("purpose").optional().isString(),
-  check("roleDescription").optional().isString(),
+  check("roleDescription").optional({ nullable: true }).isString(),
+  check("phoneNumber")
+    .optional({ nullable: true })
+    .custom((v) => {
+      if (v === null || v === undefined || v === "") return true;
+      if (typeof v !== "string") throw new Error("phoneNumber must be a string");
+      if (!/^\+\d{8,15}$/.test(v)) {
+        throw new Error("phoneNumber must start with + and have 8 to 15 digits");
+      }
+      if (v.startsWith("+234") && !/^\+234\d{10}$/.test(v)) {
+        throw new Error("Nigerian phoneNumber must be +234 followed by exactly 10 digits");
+      }
+      return true;
+    }),
   check("teamSize").optional().isInt({ min: 0 }),
   check("adminCount").optional().isInt({ min: 0 }),
   check("organizationName").optional().isString(),

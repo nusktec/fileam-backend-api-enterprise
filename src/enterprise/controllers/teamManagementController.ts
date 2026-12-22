@@ -143,3 +143,103 @@ export const listTeamMembers = async (
       .json(outJson(false, "Failed to list team members", null));
   }
 };
+
+function sendServiceFailure(
+  res: Response,
+  result: { status: number; message: string },
+): void {
+  res.status(result.status).json(outJson(false, result.message, null));
+}
+
+export const cancelTeamInvitation = async (
+  req: IRequest,
+  res: Response,
+): Promise<void> => {
+  try {
+    const consultantUserId = getAuthUserId(req);
+    const result = await teamManagementService.cancelInvitation(
+      consultantUserId,
+      req.params.id as string,
+    );
+    if (!result.success) {
+      sendServiceFailure(res, result);
+      return;
+    }
+    res.status(HttpStatusCode.OK).json(outJson(true, "Invitation cancelled", result.data));
+  } catch (error) {
+    res
+      .status(HttpStatusCode.INTERNAL_SERVER_ERROR)
+      .json(outJson(false, "Failed to cancel invitation", null));
+  }
+};
+
+export const resendTeamInvitation = async (
+  req: IRequest,
+  res: Response,
+): Promise<void> => {
+  try {
+    const consultantUserId = getAuthUserId(req);
+    const result = await teamManagementService.resendInvitation(
+      consultantUserId,
+      req.params.id as string,
+    );
+    if (!result.success) {
+      sendServiceFailure(res, result);
+      return;
+    }
+    res.status(HttpStatusCode.OK).json(outJson(true, "Invitation resent", result.data));
+  } catch (error) {
+    res
+      .status(HttpStatusCode.INTERNAL_SERVER_ERROR)
+      .json(outJson(false, "Failed to resend invitation", null));
+  }
+};
+
+export const updateTeamMember = async (
+  req: IRequest,
+  res: Response,
+): Promise<void> => {
+  try {
+    const consultantUserId = getAuthUserId(req);
+    const data = matchedData(req, { locations: ["body"] }) as {
+      role: "admin" | "consultant";
+    };
+    const result = await teamManagementService.updateTeamMemberRole(
+      consultantUserId,
+      req.params.id as string,
+      data.role,
+    );
+    if (!result.success) {
+      sendServiceFailure(res, result);
+      return;
+    }
+    res.status(HttpStatusCode.OK).json(outJson(true, "Team member updated", result.data));
+  } catch (error) {
+    res
+      .status(HttpStatusCode.INTERNAL_SERVER_ERROR)
+      .json(outJson(false, "Failed to update team member", null));
+  }
+};
+
+export const removeTeamMember = async (
+  req: IRequest,
+  res: Response,
+): Promise<void> => {
+  try {
+    const consultantUserId = getAuthUserId(req);
+    const result = await teamManagementService.removeTeamMember(
+      consultantUserId,
+      req.params.id as string,
+    );
+    if (!result.success) {
+      sendServiceFailure(res, result);
+      return;
+    }
+    res.status(HttpStatusCode.OK).json(outJson(true, "Team member removed", result.data));
+  } catch (error) {
+    res
+      .status(HttpStatusCode.INTERNAL_SERVER_ERROR)
+      .json(outJson(false, "Failed to remove team member", null));
+  }
+};
+

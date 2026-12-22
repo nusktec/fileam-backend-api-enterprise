@@ -112,14 +112,108 @@ export async function postTransactionComment(
     return;
   }
   try {
+    const body = (req.body ?? {}) as Record<string, unknown>;
+    const str = (v: unknown) => (typeof v === "string" ? v.trim() || null : null);
     const data = await transactionDetailService.addComment(
       userId,
       String(req.params.transactionId),
       req.user!.id,
-      String(req.body.text).trim(),
+      {
+        text: str(body.text),
+        attachmentUrl: str(body.attachmentUrl),
+        attachmentName: str(body.attachmentName),
+        attachmentType: str(body.attachmentType),
+      },
     );
     sendCreated(res, "Comment added", data);
   } catch (error) {
     handle(res, error, "Failed to add transaction comment");
+  }
+}
+
+export async function patchTransactionCommentStatus(
+  req: IRequest,
+  res: Response,
+): Promise<void> {
+  const userId = linkedUserId(req);
+  if (!userId) {
+    sendNotFound(res, "Transaction not found");
+    return;
+  }
+  try {
+    const data = await transactionDetailService.setCommentStatus(
+      userId,
+      String(req.params.transactionId),
+      req.body.status as "open" | "resolved",
+    );
+    sendResult(res, "Comment status updated", data);
+  } catch (error) {
+    handle(res, error, "Failed to update comment status");
+  }
+}
+
+export async function markTransactionCommentsRead(
+  req: IRequest,
+  res: Response,
+): Promise<void> {
+  const userId = linkedUserId(req);
+  if (!userId) {
+    sendNotFound(res, "Transaction not found");
+    return;
+  }
+  try {
+    const data = await transactionDetailService.markCommentsRead(
+      userId,
+      String(req.params.transactionId),
+    );
+    sendResult(res, "Comments marked as read", data);
+  } catch (error) {
+    handle(res, error, "Failed to mark comments as read");
+  }
+}
+
+export async function deleteTransactionComment(
+  req: IRequest,
+  res: Response,
+): Promise<void> {
+  const userId = linkedUserId(req);
+  if (!userId) {
+    sendNotFound(res, "Transaction not found");
+    return;
+  }
+  try {
+    const data = await transactionDetailService.deleteComment(
+      userId,
+      String(req.params.transactionId),
+      req.user!.id,
+      String(req.params.commentId),
+    );
+    sendResult(res, "Comment deleted", data);
+  } catch (error) {
+    handle(res, error, "Failed to delete comment");
+  }
+}
+
+export async function patchTransactionReview(
+  req: IRequest,
+  res: Response,
+): Promise<void> {
+  const userId = linkedUserId(req);
+  if (!userId) {
+    sendNotFound(res, "Transaction not found");
+    return;
+  }
+  try {
+    const note =
+      typeof req.body.note === "string" ? req.body.note.trim() || null : undefined;
+    const data = await transactionDetailService.markReviewed(
+      userId,
+      String(req.params.transactionId),
+      req.user!.id,
+      note,
+    );
+    sendResult(res, "Transaction marked as reviewed", data);
+  } catch (error) {
+    handle(res, error, "Failed to mark transaction as reviewed");
   }
 }

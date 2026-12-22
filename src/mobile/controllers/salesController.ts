@@ -6,7 +6,10 @@ import { IRequest } from "../../interfaces/CustomRequest";
 import { getAuthUserId } from "../../utils/authHelpers";
 import { salesService } from "../services/salesService";
 import { saleUndoService } from "../services/saleUndoService";
-import { flagRecordForConsultantReview } from "../services/consultantReviewService";
+import {
+  flagRecordForConsultantReview,
+  readFlagNote,
+} from "../services/consultantReviewService";
 import { HttpReplyError } from "../../utils/httpReplyError";
 import { resolveCustomerFields } from "../../utils/directoryResolver";
 import { monetaryAmountLimitMessage } from "../../utils/monetaryAmount";
@@ -501,6 +504,7 @@ export const flagSaleForReview = async (
       kind: "sale",
       userId,
       recordId: saleId!,
+      note: readFlagNote(req.body),
     });
     res.status(HttpStatusCode.OK).json(outJson(true, result.message, null));
   } catch (error) {

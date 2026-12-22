@@ -6,6 +6,7 @@ import {
   sendServerError,
   sendNotFound,
 } from "../utils/controllerHelpers";
+import { replyWithError } from "../utils/replyError";
 import { listAvailableMobileUsers } from "../services/enterpriseAvailableClientsService";
 import { enterpriseClientsService } from "../services/enterpriseClientsService";
 import { prisma } from "../../config/database";
@@ -48,6 +49,49 @@ export async function listIncomingClientRequests(
     sendResult(res, "Incoming client connection requests", list);
   } catch {
     sendServerError(res, "Failed to list incoming client requests");
+  }
+}
+
+export async function acceptClientRequest(
+  req: IRequest,
+  res: Response,
+): Promise<void> {
+  const consultantUserId = req.user?.id;
+  if (!consultantUserId) {
+    sendBadRequest(res, "Authentication required.");
+    return;
+  }
+  try {
+    const data = await enterpriseClientsService.acceptIncomingClientRequest(
+      consultantUserId,
+      String(req.params.id),
+    );
+    sendResult(res, "Connection request accepted", data);
+  } catch (error) {
+    replyWithError(res, error, "Failed to accept connection request");
+  }
+}
+
+export async function declineClientRequest(
+  req: IRequest,
+  res: Response,
+): Promise<void> {
+  const consultantUserId = req.user?.id;
+  if (!consultantUserId) {
+    sendBadRequest(res, "Authentication required.");
+    return;
+  }
+  try {
+    const reason =
+      typeof req.body?.reason === "string" ? req.body.reason : undefined;
+    const data = await enterpriseClientsService.declineIncomingClientRequest(
+      consultantUserId,
+      String(req.params.id),
+      reason,
+    );
+    sendResult(res, "Connection request declined", data);
+  } catch (error) {
+    replyWithError(res, error, "Failed to decline connection request");
   }
 }
 

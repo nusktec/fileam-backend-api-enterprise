@@ -80,12 +80,32 @@ export function deviceFromUserAgent(ua?: string | null): string {
 }
 
 /**
- * No IP geolocation source is configured, so the location is unknown.
- * Returns null rather than a guessed place.
+ * No IP geolocation database is configured. The location comes from geo headers
+ * set by the edge proxy (Vercel or Cloudflare) when present; otherwise null,
+ * so no place is ever guessed from an IP alone.
  */
 export function locationFromIp(ip?: string | null): string | null {
   void ip;
   return null;
+}
+
+export function locationFromRequest(req: {
+  headers: Record<string, unknown>;
+}): string | null {
+  const h = (name: string): string | null => {
+    const v = req.headers[name];
+    const raw = Array.isArray(v) ? v[0] : v;
+    if (typeof raw !== "string" || !raw.trim()) return null;
+    try {
+      return decodeURIComponent(raw).trim() || null;
+    } catch {
+      return raw.trim() || null;
+    }
+  };
+  const city = h("x-vercel-ip-city") ?? h("cf-ipcity");
+  const country = h("x-vercel-ip-country") ?? h("cf-ipcountry");
+  if (city && country) return `${city}, ${country}`;
+  return city ?? country ?? null;
 }
 
 export function clientIp(req: {

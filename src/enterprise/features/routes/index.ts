@@ -37,6 +37,7 @@ import {
 import {
   listSessions,
   revokeSession,
+  revokeOtherSessions,
 } from "../controllers/sessionsController";
 import { patchTaxAssumptions } from "../controllers/taxAssumptionsController";
 
@@ -104,6 +105,7 @@ router.patch(
 
 /** Active sessions under /auth */
 router.get("/auth/sessions", authenticate(), listSessions);
+router.delete("/auth/sessions", authenticate(), revokeOtherSessions);
 router.delete("/auth/sessions/:id", authenticate(), revokeSession);
 
 export default router;

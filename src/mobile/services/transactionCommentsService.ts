@@ -13,6 +13,8 @@ import {
 import { HttpReplyError } from "../../utils/httpReplyError";
 import { HttpStatusCode } from "../../interfaces/system";
 import { normalizeMoneyAmount } from "../../utils/monetaryAmount";
+import { notifyClientConsultants } from "../../enterprise/features/services/notificationService";
+import { flaggedTransactionsService } from "../../enterprise/features/services/flaggedTransactionsService";
 
 function formatYmd(date: Date): string {
   return date.toISOString().slice(0, 10);
@@ -142,6 +144,9 @@ function mapMessage(row: {
   sender: string;
   text: string | null;
   imageUrl: string | null;
+  attachmentUrl?: string | null;
+  attachmentName?: string | null;
+  attachmentType?: string | null;
   createdAt: Date;
 }) {
   return {
@@ -149,6 +154,9 @@ function mapMessage(row: {
     sender: row.sender as TransactionCommentSender,
     text: row.text,
     imageUrl: row.imageUrl,
+    attachmentUrl: row.attachmentUrl ?? row.imageUrl ?? null,
+    attachmentName: row.attachmentName ?? null,
+    attachmentType: row.attachmentType ?? null,
     createdAt: row.createdAt.toISOString(),
   };
 }
@@ -263,14 +271,19 @@ export const transactionCommentsService = {
   async getThread(userId: string, threadId: string) {
     const thread = await requireThread(userId, threadId);
 
-    let status = thread.status;
-    if (status === TRANSACTION_COMMENT_STATUS.UNREAD) {
-      const updated = await prisma.transactionCommentThread.update({
-        where: { id: thread.id },
-        data: { status: TRANSACTION_COMMENT_STATUS.OPEN },
-      });
-      status = updated.status;
+    // Opening the thread marks it read by the client (unread -> open) and
+    // records clientReadAt for the consultant's "Seen by client" line.
+    const openData: { status?: string; clientReadAt: Date } = {
+      clientReadAt: new Date(),
+    };
+    if (thread.status === TRANSACTION_COMMENT_STATUS.UNREAD) {
+      openData.status = TRANSACTION_COMMENT_STATUS.OPEN;
     }
+    const opened = await prisma.transactionCommentThread.update({
+      where: { id: thread.id },
+      data: openData,
+    });
+    const status = opened.status;
 
     const snapshot = await loadTransactionSnapshot(
       userId,
@@ -386,6 +399,16 @@ export const transactionCommentsService = {
       return created;
     });
 
+    const txId = `${thread.kind}-${thread.transactionId}`;
+    await flaggedTransactionsService.onClientReply(userId, txId);
+    const preview = text ?? PHOTO_ONLY_PREVIEW;
+    await notifyClientConsultants(userId, (clientName) => ({
+      type: "transaction_comment_reply",
+      title: "Client replied on a transaction",
+      body: `${clientName}: ${preview}`,
+      actionUrl: `/clients/${userId}/transactions/${txId}`,
+    }));
+
     return mapMessage(message);
   },
 
@@ -429,7 +452,9 @@ export const transactionCommentsService = {
     transactionId: string;
     consultantUserId: string;
     text: string;
-    imageUrl?: string | null;
+    attachmentUrl?: string | null;
+    attachmentName?: string | null;
+    attachmentType?: string | null;
   }) {
     const snapshot = await loadTransactionSnapshot(
       input.clientUserId,
@@ -446,8 +471,12 @@ export const transactionCommentsService = {
     }
 
     const text = input.text.trim();
-    const imageUrl = input.imageUrl?.trim() || null;
-    if (!text && !imageUrl) {
+    const attachmentUrl = input.attachmentUrl?.trim() || null;
+    const attachmentType = input.attachmentType?.trim() || null;
+    // Images also go in imageUrl so the mobile thread shows them inline.
+    const imageUrl =
+      attachmentUrl && attachmentType?.startsWith("image/") ? attachmentUrl : null;
+    if (!text && !attachmentUrl) {
       throw new HttpReplyError(
         HttpStatusCode.BAD_REQUEST,
         "Send a message text or a photo.",
@@ -483,6 +512,9 @@ export const transactionCommentsService = {
           senderUserId: input.consultantUserId,
           text: text || null,
           imageUrl,
+          attachmentUrl,
+          attachmentName: input.attachmentName?.trim() || null,
+          attachmentType,
         },
       });
 
@@ -497,6 +529,7 @@ export const transactionCommentsService = {
       return {
         threadId: thread.id,
         message: mapMessage(message),
+        clientReadAt: thread.clientReadAt,
       };
     });
   },

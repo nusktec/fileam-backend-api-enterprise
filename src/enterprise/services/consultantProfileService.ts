@@ -1,5 +1,12 @@
 import { prisma } from "../../config/database";
 
+/** An empty string clears a field; undefined is handled by callers. */
+function emptyToNull(v: string | null | undefined): string | null {
+  if (v === undefined || v === null) return null;
+  const t = v.trim();
+  return t === "" ? null : t;
+}
+
 export const consultantProfileService = {
   async getBusiness(userId: string) {
     const session = await prisma.consultantOnboardingSession.findFirst({
@@ -15,6 +22,11 @@ export const consultantProfileService = {
         rcNumber: null,
         yearOfIncorporation: null,
         countryOfRegistration: null,
+        tin: null,
+        address: null,
+        city: null,
+        state: null,
+        phoneNumber: null,
       };
     }
     const f = session.firmIdentity;
@@ -25,6 +37,11 @@ export const consultantProfileService = {
       rcNumber: f.rcNumber,
       yearOfIncorporation: f.yearOfIncorporation,
       countryOfRegistration: f.countryOfRegistration,
+      tin: f.tin,
+      address: f.address,
+      city: f.city,
+      state: f.state,
+      phoneNumber: f.phoneNumber,
     };
   },
 
@@ -37,6 +54,11 @@ export const consultantProfileService = {
       rcNumber?: string | null;
       yearOfIncorporation?: number | null;
       countryOfRegistration?: string;
+      tin?: string | null;
+      address?: string | null;
+      city?: string | null;
+      state?: string | null;
+      phoneNumber?: string | null;
     },
   ) {
     const session = await prisma.consultantOnboardingSession.findFirst({
@@ -61,6 +83,13 @@ export const consultantProfileService = {
       }),
       ...(data.countryOfRegistration !== undefined && {
         countryOfRegistration: data.countryOfRegistration,
+      }),
+      ...(data.tin !== undefined && { tin: emptyToNull(data.tin) }),
+      ...(data.address !== undefined && { address: emptyToNull(data.address) }),
+      ...(data.city !== undefined && { city: emptyToNull(data.city) }),
+      ...(data.state !== undefined && { state: emptyToNull(data.state) }),
+      ...(data.phoneNumber !== undefined && {
+        phoneNumber: emptyToNull(data.phoneNumber),
       }),
     };
     if (session.firmIdentity) {
@@ -88,6 +117,11 @@ export const consultantProfileService = {
             rcNumber: data.rcNumber ?? null,
             yearOfIncorporation: data.yearOfIncorporation ?? null,
             countryOfRegistration: data.countryOfRegistration ?? "Nigeria",
+            tin: emptyToNull(data.tin),
+            address: emptyToNull(data.address),
+            city: emptyToNull(data.city),
+            state: emptyToNull(data.state),
+            phoneNumber: emptyToNull(data.phoneNumber),
           },
         }),
         prisma.user.update({

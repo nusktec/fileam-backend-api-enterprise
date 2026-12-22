@@ -26,7 +26,11 @@ export async function generateLedgerReportPdf(
 
     doc.fontSize(16).text(title);
     doc.moveDown(0.25);
+    if (typeof data.businessName === "string" && data.businessName) {
+      doc.fontSize(12).text(data.businessName);
+    }
     doc.fontSize(10).text(subtitle);
+    doc.fontSize(9).text(`Generated ${new Date().toISOString().slice(0, 10)}`);
     doc.moveDown();
 
     if (kind === "trial-balance") {
@@ -34,6 +38,15 @@ export async function generateLedgerReportPdf(
       doc.fontSize(10).text(
         `Totals  Dr ${money(totals?.debit ?? 0)}   Cr ${money(totals?.credit ?? 0)}`,
       );
+      if (typeof data.balanced === "boolean") {
+        doc
+          .fontSize(9)
+          .text(
+            data.balanced
+              ? "Balanced: debits equal credits."
+              : `Not balanced: difference ${money(Number(data.difference ?? 0))}.`,
+          );
+      }
       doc.moveDown(0.5);
       for (const section of (data.sections as Array<{
         label: string;

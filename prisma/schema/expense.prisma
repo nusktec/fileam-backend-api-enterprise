@@ -52,6 +52,13 @@ model Expense {
    * Default unsent for every existing and new record.
    */
   reviewStatus  String    @default("unsent") @map("review_status")
+  /** Client's note when flagging for review. */
+  reviewNote           String?   @map("review_note")
+  reviewFlaggedAt      DateTime? @map("review_flagged_at")
+  /** Consultant's note when marking reviewed. */
+  reviewResolutionNote String?   @map("review_resolution_note")
+  reviewResolvedAt     DateTime? @map("review_resolved_at")
+  reviewResolvedBy     String?   @map("review_resolved_by")
   undoAt        DateTime? @map("undo_at")
   undoReason    String?   @map("undo_reason")
   reversingEntryId String? @map("reversing_entry_id")

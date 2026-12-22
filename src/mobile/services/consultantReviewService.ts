@@ -6,6 +6,7 @@ import {
 import { isUndoneStatus } from "../../constants/recordUndo";
 import { HttpReplyError } from "../../utils/httpReplyError";
 import { HttpStatusCode } from "../../interfaces/system";
+import { notifyClientConsultants } from "../../enterprise/features/services/notificationService";
 
 async function hasActiveConsultant(userId: string): Promise<boolean> {
   const conn = await prisma.consultantConnection.findFirst({
@@ -20,10 +21,20 @@ async function hasActiveConsultant(userId: string): Promise<boolean> {
  * Sets review.status to pending. Idempotent when already pending.
  * Does not demote resolved → pending.
  */
+/** Optional client note from the flag request body, trimmed and capped at 500. */
+export function readFlagNote(body: unknown): string | null | undefined {
+  const raw = (body as { note?: unknown } | undefined)?.note;
+  if (raw === undefined) return undefined;
+  if (typeof raw !== "string") return null;
+  const t = raw.trim();
+  return t ? t.slice(0, 500) : null;
+}
+
 export async function flagRecordForConsultantReview(input: {
   kind: "sale" | "expense";
   userId: string;
   recordId: string;
+  note?: string | null;
 }): Promise<{ message: string }> {
   const record =
     input.kind === "sale"
@@ -71,20 +82,41 @@ export async function flagRecordForConsultantReview(input: {
   }
 
   if (current === CONSULTANT_REVIEW_STATUS.PENDING) {
+    if (input.note !== undefined) {
+      await updateReviewRow(input.kind, record.id, { reviewNote: input.note });
+    }
     return { message: successMessage };
   }
 
-  if (input.kind === "sale") {
-    await prisma.sale.update({
-      where: { id: record.id },
-      data: { reviewStatus: CONSULTANT_REVIEW_STATUS.PENDING },
-    });
-  } else {
-    await prisma.expense.update({
-      where: { id: record.id },
-      data: { reviewStatus: CONSULTANT_REVIEW_STATUS.PENDING },
-    });
-  }
+  await updateReviewRow(input.kind, record.id, {
+    reviewStatus: CONSULTANT_REVIEW_STATUS.PENDING,
+    reviewFlaggedAt: new Date(),
+    reviewNote: input.note ?? null,
+    reviewResolutionNote: null,
+    reviewResolvedAt: null,
+    reviewResolvedBy: null,
+  });
+
+  const label = input.kind === "sale" ? "sale" : "expense";
+  const txId = `${input.kind}-${record.id}`;
+  await notifyClientConsultants(input.userId, (clientName) => ({
+    type: "transaction_flagged",
+    title: "Transaction flagged for review",
+    body: `${clientName} flagged an ${label} for review${input.note ? `: ${input.note}` : ""}`,
+    actionUrl: `/clients/${input.userId}/transactions/${txId}`,
+  }));
 
   return { message: successMessage };
+}
+
+async function updateReviewRow(
+  kind: "sale" | "expense",
+  id: string,
+  data: Record<string, unknown>,
+): Promise<void> {
+  if (kind === "sale") {
+    await prisma.sale.update({ where: { id }, data });
+  } else {
+    await prisma.expense.update({ where: { id }, data });
+  }
 }

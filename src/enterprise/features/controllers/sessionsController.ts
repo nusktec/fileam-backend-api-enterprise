@@ -41,3 +41,23 @@ export async function revokeSession(
     sendServerError(res, "Failed to revoke session");
   }
 }
+
+export async function revokeOtherSessions(
+  req: IRequest,
+  res: Response,
+): Promise<void> {
+  try {
+    const data = await featuresSessionsService.revokeOthers(
+      getAuthUserId(req),
+      req.sessionId,
+    );
+    sendResult(res, "Other sessions signed out", data);
+  } catch (error) {
+    if (error instanceof HttpReplyError) {
+      res.status(error.statusCode).json(outJson(false, error.message, null));
+      return;
+    }
+    sendServerError(res, "Failed to sign out other sessions");
+  }
+}
+

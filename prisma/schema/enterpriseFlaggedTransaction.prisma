@@ -1,0 +1,33 @@
+/**
+ * Transactions a client flagged from mobile (Transaction Assistant) that the
+ * consultant reviews in the flagged inbox. One row per client transaction;
+ * a new flag for the same transaction reopens this row.
+ */
+model EnterpriseFlaggedTransaction {
+  id             String    @id @default(uuid())
+  clientUserId   String    @map("client_user_id")
+  /** Prefixed id, same as the enterprise transactions list: sale-<id> or expense-<id>. */
+  transactionId  String    @map("transaction_id")
+  name           String
+  description    String?
+  date           DateTime  @db.Date
+  /** Always positive; `type` gives the direction. */
+  amount         Decimal   @db.Decimal(14, 2)
+  /** debit | credit */
+  type           String
+  tags           Json      @default("[]")
+  clientNote     String?   @map("client_note") @db.VarChar(1000)
+  /** open | awaiting_client | resolved */
+  status         String    @default("open")
+  read           Boolean   @default(false)
+  sentAt         DateTime  @map("sent_at")
+  resolvedAt     DateTime? @map("resolved_at")
+  resolvedBy     String?   @map("resolved_by")
+  resolutionNote String?   @map("resolution_note") @db.VarChar(500)
+  createdAt      DateTime  @default(now()) @map("created_at")
+  updatedAt      DateTime  @updatedAt @map("updated_at")
+
+  @@unique([clientUserId, transactionId])
+  @@index([status, sentAt])
+  @@map("enterprise_flagged_transactions")
+}

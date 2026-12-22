@@ -72,6 +72,13 @@ export const verifyTokenIgnoringExpiry = (token: string): TokenPayload => {
   }) as TokenPayload;
 };
 
+/** Refresh sessions unused for this long are treated as ended. */
+export const SESSION_INACTIVITY_DAYS = 30;
+
+/** Earliest `lastActiveAt` still considered active. */
+export const sessionInactivityCutoff = (now: Date = new Date()): Date =>
+  new Date(now.getTime() - SESSION_INACTIVITY_DAYS * 24 * 60 * 60 * 1000);
+
 /** Access tokens live 1 day (see generateAccessToken). */
 const ACCESS_TOKEN_TTL_MS = 24 * 60 * 60 * 1000;
 

@@ -62,6 +62,7 @@ export const userService = {
         firstName: true,
         lastName: true,
         verified: true,
+        phone: true,
         address: true,
         state: true,
         lga: true,
@@ -83,9 +84,10 @@ export const userService = {
     });
     if (!user) return null;
     const primaryRole = user.userRoles?.[0]?.role;
-    const { employmentGrossSalaryMonthly, ...rest } = user;
+    const { employmentGrossSalaryMonthly, phone, ...rest } = user;
     return {
       ...rest,
+      phoneNumber: phone ?? null,
       employmentGrossSalaryMonthly:
         employmentGrossSalaryMonthly != null
           ? Number(employmentGrossSalaryMonthly)
@@ -104,7 +106,8 @@ export const userService = {
       state?: string;
       lga?: string;
       purpose?: string;
-      roleDescription?: string;
+      roleDescription?: string | null;
+      phoneNumber?: string | null;
       teamSize?: number;
       adminCount?: number;
       organizationName?: string;
@@ -167,6 +170,12 @@ export const userService = {
         ...(data.roleDescription !== undefined && {
           roleDescription: data.roleDescription,
         }),
+        ...(data.phoneNumber !== undefined && {
+          phone:
+            data.phoneNumber === null || data.phoneNumber === ""
+              ? null
+              : data.phoneNumber,
+        }),
         ...(data.teamSize !== undefined && { teamSize: data.teamSize }),
         ...(data.adminCount !== undefined && { adminCount: data.adminCount }),
         ...(data.organizationName !== undefined && {
@@ -209,6 +218,7 @@ export const userService = {
         firstName: true,
         lastName: true,
         verified: true,
+        phone: true,
         address: true,
         state: true,
         lga: true,
@@ -235,10 +245,14 @@ export const userService = {
       },
     });
     const primaryRole = updated.userRoles?.[0]?.role;
-    const { employmentGrossSalaryMonthly: salaryDec, ...updatedRest } =
-      updated;
+    const {
+      employmentGrossSalaryMonthly: salaryDec,
+      phone: updatedPhone,
+      ...updatedRest
+    } = updated;
     return {
       ...updatedRest,
+      phoneNumber: updatedPhone ?? null,
       employmentGrossSalaryMonthly:
         salaryDec != null ? Number(salaryDec) : null,
       role: primaryRole ?? null,

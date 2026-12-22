@@ -15,6 +15,9 @@ export const NOTIFICATION_TYPES = [
   "asset_review",
   "payment_confirmed",
   "compliance_alert",
+  "flagged_transactions_received",
+  "transaction_comment_reply",
+  "transaction_flagged",
 ] as const;
 
 export type NotificationType = (typeof NOTIFICATION_TYPES)[number];

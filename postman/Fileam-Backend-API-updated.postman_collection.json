@@ -417,6 +417,14 @@
     {
       "key": "transactionCommentMessageId",
       "value": ""
+    },
+    {
+      "key": "flaggedTransactionId",
+      "value": ""
+    },
+    {
+      "key": "teamMemberId",
+      "value": ""
     }
   ],
   "event": [
@@ -8822,6 +8830,350 @@
               }
             }
           ]
+        },
+        {
+          "name": "Client records, flagged inbox, comments & team (Phase 2\u20134)",
+          "item": [
+            {
+              "name": "Client liabilities register",
+              "request": {
+                "method": "GET",
+                "url": "{{baseUrl}}/api/v{{apiVersion}}/enterprise/clients/{{clientId}}/liabilities",
+                "description": "Connected client only. 403 when there is no active connection."
+              }
+            },
+            {
+              "name": "Client liability repayments (all)",
+              "request": {
+                "method": "GET",
+                "url": "{{baseUrl}}/api/v{{apiVersion}}/enterprise/clients/{{clientId}}/liabilities/repayments",
+                "description": "Connected client only. 403 when there is no active connection."
+              }
+            },
+            {
+              "name": "Client suppliers dashboard",
+              "request": {
+                "method": "GET",
+                "url": "{{baseUrl}}/api/v{{apiVersion}}/enterprise/clients/{{clientId}}/suppliers/dashboard",
+                "description": "Connected client only. 403 when there is no active connection."
+              }
+            },
+            {
+              "name": "Client customers dashboard",
+              "request": {
+                "method": "GET",
+                "url": "{{baseUrl}}/api/v{{apiVersion}}/enterprise/clients/{{clientId}}/customers/dashboard",
+                "description": "Connected client only. 403 when there is no active connection."
+              }
+            },
+            {
+              "name": "Client employers",
+              "request": {
+                "method": "GET",
+                "url": "{{baseUrl}}/api/v{{apiVersion}}/enterprise/clients/{{clientId}}/employers",
+                "description": "Connected client only. 403 when there is no active connection."
+              }
+            },
+            {
+              "name": "Client payers",
+              "request": {
+                "method": "GET",
+                "url": "{{baseUrl}}/api/v{{apiVersion}}/enterprise/clients/{{clientId}}/payers",
+                "description": "Connected client only. 403 when there is no active connection."
+              }
+            },
+            {
+              "name": "Client beneficiaries",
+              "request": {
+                "method": "GET",
+                "url": "{{baseUrl}}/api/v{{apiVersion}}/enterprise/clients/{{clientId}}/beneficiaries",
+                "description": "Connected client only. 403 when there is no active connection."
+              }
+            },
+            {
+              "name": "Client prepayments",
+              "request": {
+                "method": "GET",
+                "url": "{{baseUrl}}/api/v{{apiVersion}}/enterprise/clients/{{clientId}}/prepayments",
+                "description": "Connected client only. 403 when there is no active connection."
+              }
+            },
+            {
+              "name": "Trial balance (JSON)",
+              "request": {
+                "method": "GET",
+                "url": "{{baseUrl}}/api/v{{apiVersion}}/enterprise/clients/{{clientId}}/financials/trial-balance?period=month&year=2026&month=6",
+                "description": "period=month|year, year, month. Month uses the financial year to date (January to month end). Response includes balanced and difference."
+              }
+            },
+            {
+              "name": "Trial balance (PDF)",
+              "request": {
+                "method": "GET",
+                "url": "{{baseUrl}}/api/v{{apiVersion}}/enterprise/clients/{{clientId}}/financials/trial-balance/pdf?period=year&year=2026",
+                "description": "Returns application/pdf."
+              }
+            },
+            {
+              "name": "Set comment thread status",
+              "request": {
+                "method": "PATCH",
+                "url": "{{baseUrl}}/api/v{{apiVersion}}/enterprise/clients/{{clientId}}/transactions/{{transactionId}}/comments/status",
+                "header": [
+                  {
+                    "key": "Content-Type",
+                    "value": "application/json"
+                  }
+                ],
+                "body": {
+                  "mode": "raw",
+                  "raw": "{\"status\": \"resolved\"}"
+                },
+                "description": "status: open | resolved"
+              }
+            },
+            {
+              "name": "Mark client messages read",
+              "request": {
+                "method": "POST",
+                "url": "{{baseUrl}}/api/v{{apiVersion}}/enterprise/clients/{{clientId}}/transactions/{{transactionId}}/comments/read",
+                "header": [
+                  {
+                    "key": "Content-Type",
+                    "value": "application/json"
+                  }
+                ],
+                "body": {
+                  "mode": "raw",
+                  "raw": "{}"
+                },
+                "description": "Sets consultantReadAt."
+              }
+            },
+            {
+              "name": "Delete own comment",
+              "request": {
+                "method": "DELETE",
+                "url": "{{baseUrl}}/api/v{{apiVersion}}/enterprise/clients/{{clientId}}/transactions/{{transactionId}}/comments/{{transactionCommentMessageId}}",
+                "description": "Own messages only (403 otherwise). Writes an audit event."
+              }
+            },
+            {
+              "name": "Mark transaction reviewed",
+              "request": {
+                "method": "PATCH",
+                "url": "{{baseUrl}}/api/v{{apiVersion}}/enterprise/clients/{{clientId}}/transactions/{{transactionId}}/review",
+                "header": [
+                  {
+                    "key": "Content-Type",
+                    "value": "application/json"
+                  }
+                ],
+                "body": {
+                  "mode": "raw",
+                  "raw": "{\"status\": \"reviewed\", \"note\": \"Checked against the invoice\"}"
+                },
+                "description": "Only for flagged (pending) records. 400 if the record was not flagged."
+              }
+            },
+            {
+              "name": "Post comment with attachment",
+              "request": {
+                "method": "POST",
+                "url": "{{baseUrl}}/api/v{{apiVersion}}/enterprise/clients/{{clientId}}/transactions/{{transactionId}}/comments",
+                "header": [
+                  {
+                    "key": "Content-Type",
+                    "value": "application/json"
+                  }
+                ],
+                "body": {
+                  "mode": "raw",
+                  "raw": "{\"text\": \"See attached receipt\", \"attachmentUrl\": \"https://example.com/receipt.pdf\", \"attachmentName\": \"receipt.pdf\", \"attachmentType\": \"application/pdf\"}"
+                },
+                "description": "text is optional when attachmentUrl is set. attachmentType must be an allowed type (images, PDF, Office documents)."
+              }
+            },
+            {
+              "name": "List flagged transactions",
+              "request": {
+                "method": "GET",
+                "url": "{{baseUrl}}/api/v{{apiVersion}}/enterprise/flagged-transactions?status=open&page=1&limit=20",
+                "description": "Filters: status (open|awaiting_client|resolved), tag, clientId, q, page, limit. counts ignore status."
+              }
+            },
+            {
+              "name": "Update flagged transaction",
+              "request": {
+                "method": "PATCH",
+                "url": "{{baseUrl}}/api/v{{apiVersion}}/enterprise/flagged-transactions/{{flaggedTransactionId}}",
+                "header": [
+                  {
+                    "key": "Content-Type",
+                    "value": "application/json"
+                  }
+                ],
+                "body": {
+                  "mode": "raw",
+                  "raw": "{\"status\": \"resolved\", \"resolutionNote\": \"Matched to invoice INV-204\", \"read\": true}"
+                },
+                "description": "status: open | resolved. awaiting_client cannot be set by the consultant (400)."
+              }
+            },
+            {
+              "name": "Sign out other sessions",
+              "request": {
+                "method": "DELETE",
+                "url": "{{baseUrl}}/api/v{{apiVersion}}/enterprise/auth/sessions",
+                "description": "Revokes every refresh session except the current one."
+              }
+            },
+            {
+              "name": "Cancel invitation",
+              "request": {
+                "method": "DELETE",
+                "url": "{{baseUrl}}/api/v{{apiVersion}}/enterprise/team/invitations/{{invitationId}}"
+              }
+            },
+            {
+              "name": "Resend invitation",
+              "request": {
+                "method": "POST",
+                "url": "{{baseUrl}}/api/v{{apiVersion}}/enterprise/team/invitations/{{invitationId}}/resend",
+                "header": [
+                  {
+                    "key": "Content-Type",
+                    "value": "application/json"
+                  }
+                ],
+                "body": {
+                  "mode": "raw",
+                  "raw": "{}"
+                },
+                "description": "New code, expires in 7 days. 502 if email fails."
+              }
+            },
+            {
+              "name": "Update team member role",
+              "request": {
+                "method": "PATCH",
+                "url": "{{baseUrl}}/api/v{{apiVersion}}/enterprise/team/members/{{teamMemberId}}",
+                "header": [
+                  {
+                    "key": "Content-Type",
+                    "value": "application/json"
+                  }
+                ],
+                "body": {
+                  "mode": "raw",
+                  "raw": "{\"role\": \"consultant\"}"
+                },
+                "description": "role: admin | consultant"
+              }
+            },
+            {
+              "name": "Remove team member",
+              "request": {
+                "method": "DELETE",
+                "url": "{{baseUrl}}/api/v{{apiVersion}}/enterprise/team/members/{{teamMemberId}}"
+              }
+            }
+          ]
+        },
+        {
+          "name": "Two-factor authentication (email code)",
+          "item": [
+            {
+              "name": "Login (returns twoFactorRequired when 2FA is on)",
+              "request": {
+                "method": "POST",
+                "url": "{{baseUrl}}/api/v{{apiVersion}}/enterprise/auth/login",
+                "header": [
+                  {
+                    "key": "Content-Type",
+                    "value": "application/json"
+                  }
+                ],
+                "body": {
+                  "mode": "raw",
+                  "raw": "{\"email\": \"consultant@example.com\", \"password\": \"secret123\"}"
+                },
+                "description": "When twoFactorEnabled is true: 200 with data.twoFactorRequired=true and a code is emailed. No tokens are returned until login/2fa."
+              }
+            },
+            {
+              "name": "Login with 2FA code",
+              "request": {
+                "method": "POST",
+                "url": "{{baseUrl}}/api/v{{apiVersion}}/enterprise/auth/login/2fa",
+                "header": [
+                  {
+                    "key": "Content-Type",
+                    "value": "application/json"
+                  }
+                ],
+                "body": {
+                  "mode": "raw",
+                  "raw": "{\"email\": \"consultant@example.com\", \"password\": \"secret123\", \"code\": \"123456\"}"
+                },
+                "description": "Second step. Re-checks password and the emailed code, then returns tokens. 401 if the code is wrong or expired."
+              }
+            },
+            {
+              "name": "Request 2FA enable code",
+              "request": {
+                "method": "POST",
+                "url": "{{baseUrl}}/api/v{{apiVersion}}/enterprise/auth/2fa/enable",
+                "header": [
+                  {
+                    "key": "Content-Type",
+                    "value": "application/json"
+                  }
+                ],
+                "body": {
+                  "mode": "raw",
+                  "raw": "{}"
+                },
+                "description": "Authenticated. Emails a code. 400 if already enabled."
+              }
+            },
+            {
+              "name": "Confirm 2FA enable",
+              "request": {
+                "method": "POST",
+                "url": "{{baseUrl}}/api/v{{apiVersion}}/enterprise/auth/2fa/confirm",
+                "header": [
+                  {
+                    "key": "Content-Type",
+                    "value": "application/json"
+                  }
+                ],
+                "body": {
+                  "mode": "raw",
+                  "raw": "{\"code\": \"123456\"}"
+                },
+                "description": "Authenticated. Turns twoFactorEnabled on after the code is verified."
+              }
+            },
+            {
+              "name": "Disable 2FA",
+              "request": {
+                "method": "POST",
+                "url": "{{baseUrl}}/api/v{{apiVersion}}/enterprise/auth/2fa/disable",
+                "header": [
+                  {
+                    "key": "Content-Type",
+                    "value": "application/json"
+                  }
+                ],
+                "body": {
+                  "mode": "raw",
+                  "raw": "{\"password\": \"secret123\"}"
+                },
+                "description": "Authenticated. Password required."
+              }
+            }
+          ]
         }
       ]
     },
@@ -9102,6 +9454,32 @@
             }
           ],
           "description": "GET /ai/tax-statements. Headers: X-Client-Id, X-Api-Secret. Same year as GET /filings/pit/calculation?year=."
+        },
+        {
+          "name": "Ingest flagged transactions (AI service)",
+          "request": {
+            "method": "POST",
+            "url": "{{baseUrl}}/api/v{{apiVersion}}/ai/flagged-transactions",
+            "header": [
+              {
+                "key": "X-Client-Id",
+                "value": "{{aiClientId}}"
+              },
+              {
+                "key": "X-Api-Secret",
+                "value": "{{aiServiceSecret}}"
+              },
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "body": {
+              "mode": "raw",
+              "raw": "{\"items\": [{\"transactionId\": \"expense-<expenseId>\", \"tags\": [\"missingEvidence\"], \"clientNote\": null, \"name\": \"Office supplies\", \"date\": \"2026-06-10\", \"amount\": 12500, \"type\": \"debit\", \"description\": \"No receipt attached\"}]}"
+            },
+            "description": "Batch of up to 200 items. Sent by the AI service with x-client-id and x-api-secret headers. Returns 201 with received, stored, skipped."
+          }
         }
       ],
       "description": "Server-to-server AI API. Headers: X-Client-Id (user id), X-Api-Secret (AI_SERVICE_SECRET). GET/PATCH /records (sales|expenses|filings). Evidence vault: GET /evidence-vault/documents (totalDocuments + hyphenated categories), /:id, /:id/download. Tax statements: GET /tax-statements?incomeType=&year= (PAYEE, REMOTE_WORKER, GIG_WORKER, TRADER, SOLOPRENEUR). Read-only; does not change filings."

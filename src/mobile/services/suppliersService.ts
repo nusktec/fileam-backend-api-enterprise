@@ -268,6 +268,7 @@ export const suppliersService = {
         id: s.supplierCode,
         name: s.name,
         businessName: s.businessName,
+        tin: s.tin,
         phone: s.phone,
         email: s.email,
         status: s.status,

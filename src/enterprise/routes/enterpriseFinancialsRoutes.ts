@@ -1,5 +1,9 @@
 import express from "express";
 import {
+  getClientTrialBalance,
+  getClientTrialBalancePdf,
+} from "../controllers/enterpriseTrialBalanceController";
+import {
   getRecentTransactions,
   getAllTransactions,
   getSummary,
@@ -49,6 +53,8 @@ router.get("/currencies", getCurrencies);
 router.get("/transactions/recent", getRecentTransactions);
 router.get("/transactions", withPagination("date"), getAllTransactions);
 router.get("/ledger", getClientLedgerAccounts);
+router.get("/trial-balance", getClientTrialBalance);
+router.get("/trial-balance/pdf", getClientTrialBalancePdf);
 router.get("/summary", getSummary);
 router.get("/profit-loss", getProfitAndLoss);
 router.get("/cash-flow", getClientCashFlowInsight);

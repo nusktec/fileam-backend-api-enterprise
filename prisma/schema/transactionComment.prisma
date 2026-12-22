@@ -8,6 +8,10 @@ model TransactionCommentThread {
   transactionId String   @map("transaction_id")
   /** unread | open | resolved */
   status        String   @default("unread")
+  /** Last time the consultant opened/read this thread (POST .../comments/read). */
+  consultantReadAt DateTime? @map("consultant_read_at")
+  /** Last time the client opened the thread in the mobile app. */
+  clientReadAt  DateTime? @map("client_read_at")
   createdAt     DateTime @default(now()) @map("created_at")
   updatedAt     DateTime @updatedAt @map("updated_at")
 
@@ -26,6 +30,10 @@ model TransactionCommentMessage {
   senderUserId String   @map("sender_user_id")
   text         String?
   imageUrl     String?  @map("image_url")
+  /** Consultant attachments (images, PDF, Office files). */
+  attachmentUrl  String? @map("attachment_url")
+  attachmentName String? @map("attachment_name")
+  attachmentType String? @map("attachment_type")
   createdAt    DateTime @default(now()) @map("created_at")
 
   thread TransactionCommentThread @relation(fields: [threadId], references: [id], onDelete: Cascade)

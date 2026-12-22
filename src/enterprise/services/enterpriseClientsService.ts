@@ -1,4 +1,5 @@
 import { prisma } from "../../config/database";
+import { HttpReplyError } from "../../utils/httpReplyError";
 import {
   sendInvitationToJoinEmail,
   sendConsultantRequestEmail,
@@ -183,6 +184,120 @@ export const enterpriseClientsService = {
     return this.listInvitations(consultantUserId, "pending", {
       direction: "incoming",
     });
+  },
+
+  async acceptIncomingClientRequest(
+    consultantUserId: string,
+    requestId: string,
+  ) {
+    const inv = await prisma.invitation.findFirst({
+      where: { id: requestId, consultantUserId },
+    });
+    if (!inv) {
+      throw new HttpReplyError(404, "Request not found");
+    }
+    if (inv.initiator !== "client_to_consultant") {
+      throw new HttpReplyError(
+        400,
+        "Only incoming client connection requests can be accepted here",
+      );
+    }
+    if (inv.status !== "pending") {
+      throw new HttpReplyError(
+        409,
+        `Request has already been ${inv.status}`,
+      );
+    }
+    if (inv.expiresAt < new Date()) {
+      throw new HttpReplyError(410, "Connection request has expired");
+    }
+    const clientUserId = inv.requestedUserId;
+    if (!clientUserId) {
+      throw new HttpReplyError(404, "Request not found");
+    }
+
+    const [connection, clientUser] = await prisma.$transaction(async (tx) => {
+      const existing = await tx.consultantConnection.findFirst({
+        where: { userId: clientUserId, consultantUserId, status: "active" },
+      });
+      const conn =
+        existing ??
+        (await tx.consultantConnection.create({
+          data: {
+            userId: clientUserId,
+            consultantUserId,
+            invitationId: inv.id,
+            status: "active",
+            acceptedAt: new Date(),
+          },
+        }));
+      await tx.invitation.update({
+        where: { id: inv.id },
+        data: { status: "accepted" },
+      });
+      const user = await tx.user.findUnique({
+        where: { id: clientUserId },
+        include: { businesses: { take: 1 } },
+      });
+      return [conn, user] as const;
+    });
+
+    const businessName =
+      clientUser?.businesses[0]?.name ||
+      clientUser?.organizationName ||
+      inv.invitedBusinessName ||
+      `${clientUser?.firstName ?? ""} ${clientUser?.lastName ?? ""}`.trim() ||
+      clientUser?.email ||
+      "Client";
+
+    return {
+      id: clientUserId,
+      connectionId: connection.id,
+      businessName,
+      isActive: true,
+      status: "Active",
+      type: "accepted",
+      filingAuthorization: false,
+    };
+  },
+
+  async declineIncomingClientRequest(
+    consultantUserId: string,
+    requestId: string,
+    reason?: string,
+  ) {
+    const inv = await prisma.invitation.findFirst({
+      where: { id: requestId, consultantUserId },
+    });
+    if (!inv) {
+      throw new HttpReplyError(404, "Request not found");
+    }
+    if (inv.initiator !== "client_to_consultant") {
+      throw new HttpReplyError(
+        400,
+        "Only incoming client connection requests can be declined here",
+      );
+    }
+    if (inv.status !== "pending") {
+      throw new HttpReplyError(
+        409,
+        `Request has already been ${inv.status}`,
+      );
+    }
+    if (inv.expiresAt < new Date()) {
+      throw new HttpReplyError(410, "Connection request has expired");
+    }
+
+    await prisma.invitation.update({
+      where: { id: inv.id },
+      data: { status: "rejected" },
+    });
+
+    return {
+      id: inv.id,
+      status: "declined",
+      reason: reason?.trim() || null,
+    };
   },
 
   async getInvitationById(

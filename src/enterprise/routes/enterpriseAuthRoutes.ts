@@ -7,6 +7,10 @@ import {
   resetPassword,
   resendForgotPassword,
   changePassword,
+  loginWithTwoFactor,
+  requestTwoFactorEnable,
+  confirmTwoFactorEnable,
+  disableTwoFactor,
 } from "../controllers/enterpriseAuthController";
 import { validations } from "../../middlewares/validations/authValidation";
 import { validations as userValidations } from "../../middlewares/validations/userValidation";
@@ -15,6 +19,28 @@ import { authenticate } from "../../middlewares/auth/authMiddleware";
 const router = express.Router();
 
 router.post("/login", validations.validateLoginRequest, login);
+router.post(
+  "/login/2fa",
+  validations.validateTwoFactorLoginRequest,
+  loginWithTwoFactor,
+);
+router.post(
+  "/2fa/enable",
+  authenticate(),
+  requestTwoFactorEnable,
+);
+router.post(
+  "/2fa/confirm",
+  authenticate(),
+  validations.validateTwoFactorCode,
+  confirmTwoFactorEnable,
+);
+router.post(
+  "/2fa/disable",
+  authenticate(),
+  validations.validateTwoFactorPassword,
+  disableTwoFactor,
+);
 router.post("/refresh", validations.validateRefreshTokenRequest, refreshToken);
 router.post("/logout", logout);
 router.post(

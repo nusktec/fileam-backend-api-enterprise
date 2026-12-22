@@ -2,6 +2,11 @@ import express from "express";
 import { health } from "../controllers/healthController";
 import consultantOnboardingRoutes from "./consultantOnboardingRoutes";
 import enterpriseCompanyRoutes from "./enterpriseCompanyRoutes";
+import enterpriseClientMirrorRoutes from "./enterpriseClientMirrorRoutes";
+import {
+  listFlaggedTransactions,
+  updateFlaggedTransaction,
+} from "../controllers/flaggedTransactionsController";
 import enterpriseAuthRoutes from "./enterpriseAuthRoutes";
 import enterpriseOnboardingRoutes from "./enterpriseOnboardingRoutes";
 import { listManagedEntitiesHandler } from "../controllers/companyController";
@@ -36,6 +41,8 @@ import { getGlobalDashboard } from "../controllers/enterpriseDashboardController
 import {
   listAvailableClients,
   listIncomingClientRequests,
+  acceptClientRequest,
+  declineClientRequest,
   sendClientRequest,
 } from "../controllers/enterpriseClientRequestsController";
 import { getContactsAndTypes } from "../controllers/contactsAndTypesController";
@@ -149,6 +156,18 @@ router.post(
   ...enterpriseValidations.validateSendClientRequest,
   sendClientRequest,
 );
+router.post(
+  "/client-requests/:id/accept",
+  authenticate(),
+  requireEnterpriseOnboardingComplete,
+  acceptClientRequest,
+);
+router.post(
+  "/client-requests/:id/decline",
+  authenticate(),
+  requireEnterpriseOnboardingComplete,
+  declineClientRequest,
+);
 router.get(
   "/client-invitations",
   authenticate(),
@@ -176,6 +195,7 @@ router.post(
   ...enterpriseValidations.validateInvitationIdParam,
   resendClientInvitation,
 );
+router.use(enterpriseClientMirrorRoutes);
 router.use(
   "/clients/:clientId",
   authenticate(),
@@ -190,6 +210,21 @@ router.use("/onboarding", enterpriseOnboardingRoutes);
 router.use("/onboarding/consultant", consultantOnboardingRoutes);
 router.use("/team", teamManagementRoutes);
 
+router.get(
+  "/flagged-transactions",
+  authenticate(),
+  requireEnterpriseOnboardingComplete,
+  ...enterpriseValidations.validateFlaggedTransactionsQuery,
+  listFlaggedTransactions,
+);
+router.patch(
+  "/flagged-transactions/:id",
+  authenticate(),
+  requireEnterpriseOnboardingComplete,
+  ...enterpriseValidations.validateFlaggedTransactionIdParam,
+  ...enterpriseValidations.validateFlaggedTransactionUpdate,
+  updateFlaggedTransaction,
+);
 router.get(
   "/compliance/stats",
   authenticate(),

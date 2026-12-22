@@ -259,6 +259,7 @@ export const customersService = {
         id: c.customerCode,
         name: c.name,
         businessName: c.businessName,
+        tin: c.tin,
         phone: c.phone,
         email: c.email,
         status: c.status,
