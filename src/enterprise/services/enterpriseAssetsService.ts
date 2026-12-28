@@ -179,6 +179,10 @@ function mapRegisteredListItem(asset: NonNullable<AssetRow>) {
       INTERNAL_DEP_METHOD_TO_ENTERPRISE[asset.depreciationMethod ?? ""] ??
       "straight-line",
     annual_depreciation: dep.annualDepreciation,
+    annual_capital_allowance:
+      asset.depreciationRate != null
+        ? normalizeMoneyAmount(cost * (d(asset.depreciationRate) / 100))
+        : 0,
     net_book_value: dep.bookValue,
     nbv_percentage:
       cost > 0
@@ -460,7 +464,14 @@ export const enterpriseAssetsService = {
     const assets = await prisma.asset.findMany({
       where: {
         userId,
-        assignToConsultant: true,
+        OR: [
+          { assignToConsultant: true },
+          {
+            consultantReviewStatus: {
+              in: [...CONSULTANT_REVIEW_OPEN_STATUSES, CONSULTANT_REVIEW_STATUS.REJECTED],
+            },
+          },
+        ],
       },
       orderBy: { createdAt: "desc" },
     });
@@ -504,7 +515,7 @@ export const enterpriseAssetsService = {
       mapped.push(mapSubmission(a, reason));
     }
 
-    let list = mapped;
+    let list = mapped.filter((m) => m.status !== "approved" && m.status !== "active");
     if (filters?.status) {
       const wanted = filters.status;
       list = mapped.filter(
@@ -556,6 +567,8 @@ export const enterpriseAssetsService = {
       depreciation_method?: string;
       amortisation_method?: string;
       consultant_notes?: string;
+      paymentAccount?: string;
+      paidFrom?: string;
     },
   ) {
     const classification = normalizeEnterpriseClassification(body.classification);
@@ -643,6 +656,35 @@ export const enterpriseAssetsService = {
 
       return { updated, history };
     });
+
+    const payFrom = String(
+      (body as { paymentAccount?: string; paidFrom?: string }).paymentAccount ??
+        (body as { paidFrom?: string }).paidFrom ??
+        "",
+    )
+      .trim()
+      .toUpperCase();
+    if (!payFrom) {
+      throw new HttpReplyError(
+        422,
+        "paymentAccount is required on approval (CASH, BANK, or other ledger account)",
+      );
+    }
+    const { ledgerPostingService } = await import("../../services/ledgerPostingService");
+    await ledgerPostingService.postAssetPurchase(
+      userId,
+      result.updated.id,
+      Number(result.updated.purchaseCost),
+      result.updated.purchaseDate,
+      undefined,
+      payFrom,
+    );
+    const { capitalAllowanceScheduleService } = await import(
+      "./capitalAllowanceScheduleService"
+    );
+    await capitalAllowanceScheduleService
+      .regenerate(userId, result.updated.purchaseDate.getUTCFullYear())
+      .catch(() => undefined);
 
     assetEventBus.publish({
       type: "asset.approved",
@@ -788,7 +830,10 @@ export const enterpriseAssetsService = {
     const assets = await prisma.asset.findMany({
       where: {
         userId,
-        consultantReviewStatus: CONSULTANT_REVIEW_STATUS.APPROVED,
+        OR: [
+          { consultantReviewStatus: CONSULTANT_REVIEW_STATUS.APPROVED },
+          { assignToConsultant: false },
+        ],
         status: {
           in: [ASSET_STATUS.ACTIVE, ASSET_STATUS.SOLD, ASSET_STATUS.DISPOSED],
         },
@@ -1009,22 +1054,28 @@ export const enterpriseAssetsService = {
     );
     const filename =
       format === "excel"
-        ? `asset-register-${dateIso(new Date())}.csv`
+        ? `asset-register-${dateIso(new Date())}.xlsx`
         : pdf.filename.replace(/\.pdf$/i, "") + ".pdf";
 
     let buffer = pdf.buffer;
     let contentType = "application/pdf";
     if (format === "excel") {
+      const { buildXlsx } = await import("../../utils/xlsxExport");
       const reg = await this.listRegister(userId);
-      const lines = [
-        "Name,Location,Classification,Cost,NBV,Annual Depreciation,Status",
-        ...reg.assets.map(
-          (a) =>
-            `"${a.name.replace(/"/g, '""')}","${(a.location || "").replace(/"/g, '""')}",${a.classification},${a.cost},${a.net_book_value},${a.annual_depreciation},${a.status}`,
-        ),
-      ];
-      buffer = Buffer.from(lines.join("\n"), "utf8");
-      contentType = "text/csv";
+      buffer = buildXlsx([
+        ["Name", "Location", "Classification", "Cost", "NBV", "Annual Depreciation", "Status"],
+        ...reg.assets.map((a) => [
+          a.name,
+          a.location || "",
+          a.classification,
+          a.cost,
+          a.net_book_value,
+          a.annual_depreciation,
+          a.status,
+        ]),
+      ]);
+      contentType =
+        "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet";
     }
 
     const { id, expires_at } = putDownload(buffer, filename, contentType);

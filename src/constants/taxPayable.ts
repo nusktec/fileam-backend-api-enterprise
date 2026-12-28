@@ -23,11 +23,21 @@ export type PaymentMethod = (typeof PAYMENT_METHODS)[number];
 /** VAT filing due: 21st of the month following the tax period (e.g. Feb period -> due Mar 21) */
 export const VAT_FILING_DAY = 21;
 
-/** Filing due date for a monthly book period (VAT/WHT/PAYE). Uses UTC calendar dates. */
+/** PAYE filing due: 10th of the month following the tax period. */
+export const PAYE_FILING_DAY = 10;
+
+/** Filing due date for a monthly book period (VAT/WHT). Uses UTC calendar dates. */
 export function monthlyFilingDueDateUtc(year: number, month: number): Date {
   const dueMonth = month === 12 ? 1 : month + 1;
   const dueYear = month === 12 ? year + 1 : year;
   return new Date(Date.UTC(dueYear, dueMonth - 1, VAT_FILING_DAY));
+}
+
+/** PAYE due date: 10th of the following month. */
+export function payeFilingDueDateUtc(year: number, month: number): Date {
+  const dueMonth = month === 12 ? 1 : month + 1;
+  const dueYear = month === 12 ? year + 1 : year;
+  return new Date(Date.UTC(dueYear, dueMonth - 1, PAYE_FILING_DAY));
 }
 
 /**

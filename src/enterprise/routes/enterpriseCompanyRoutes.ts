@@ -37,7 +37,10 @@ import {
   getAmendmentWindow,
 } from "../controllers/taxAdjustmentsController";
 import { getProfitability } from "../controllers/profitabilityReportController";
-import { listClientEvidence } from "../controllers/enterpriseEvidenceVaultController";
+import {
+  listClientEvidence,
+  getClientEvidenceById,
+} from "../controllers/enterpriseEvidenceVaultController";
 import {
   createClientSale,
   createClientExpense,
@@ -91,6 +94,7 @@ router.get("/tax-adjustments/:year", getTaxAdjustmentYear);
 
 router.get("/profitability", getProfitability);
 router.get("/evidence", withPagination("documentDate"), listClientEvidence);
+router.get("/evidence/:id", getClientEvidenceById);
 router.post("/sales", createSaleValidation, createClientSale);
 router.post("/expenses", createExpenseValidation, createClientExpense);
 router.post(

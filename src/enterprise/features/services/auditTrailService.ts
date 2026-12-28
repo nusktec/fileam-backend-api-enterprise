@@ -170,6 +170,9 @@ export const featuresAuditTrailService = {
       reviewed: r.reviewed,
       reviewedBy: r.reviewedBy,
       reviewedAt: r.reviewedAt?.toISOString() ?? null,
+      actionUrl: `/clients/${r.clientUserId}/transactions/${r.txId}`,
+      highRiskRule:
+        "High risk if amount > ₦500,000, an income record was deleted, or the same transaction already has a prior delete or reset.",
     }));
     const totalPages = Math.max(1, Math.ceil(total / limit));
     return {
@@ -257,7 +260,7 @@ export const featuresAuditTrailService = {
     amount: number;
     actor: string;
     actorType: typeof ACTOR_TYPES.MOBILE_USER | typeof ACTOR_TYPES.CONSULTANT;
-    type: typeof AUDIT_EVENT_TYPES.DELETED | typeof AUDIT_EVENT_TYPES.RESET;
+    type: string;
     reason?: string;
     category: typeof AUDIT_CATEGORIES.INCOME | typeof AUDIT_CATEGORIES.EXPENSE;
     transactionDate: Date;

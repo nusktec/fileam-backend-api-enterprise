@@ -17,7 +17,7 @@ export function periodBounds(year: number, month: number): {
   periodEnd: string;
 } {
   const start = new Date(Date.UTC(year, month - 1, 1));
-  const end = new Date(Date.UTC(year, month, 0));
+  const end = new Date(Date.UTC(year, month, 0, 23, 59, 59, 999));
   const lastDay = end.getUTCDate();
   return {
     start,

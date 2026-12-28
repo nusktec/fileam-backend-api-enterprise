@@ -75,7 +75,13 @@ export function deriveHubFilingStatus(row: {
   ) {
     return "paid";
   }
-  if (row.submittedAt) return "submitted";
+  if (row.submittedAt) {
+    const steps = parseCompletedSteps(row.completedSteps);
+    const ready =
+      steps.length >= COMPLIANT_STEP ||
+      (row as { completionPercent?: number }).completionPercent === 100;
+    if (ready) return "submitted";
+  }
   const today = row.today ? new Date(row.today) : new Date();
   today.setHours(0, 0, 0, 0);
   const due = new Date(row.filingDueDate);
@@ -115,14 +121,33 @@ export async function reopenPrematurelyClosedFilings(
   const ids = rows
     .filter((row) => !completedStepsInclude(row.completedSteps, COMPLIANT_STEP))
     .map((row) => row.id);
-  if (ids.length === 0) return;
-  await prisma.taxPayable.updateMany({
-    where: { id: { in: ids } },
-    data: {
-      status: "submitted",
-      paymentStatus: "unpaid",
+  if (ids.length > 0) {
+    await prisma.taxPayable.updateMany({
+      where: { id: { in: ids } },
+      data: {
+        status: "submitted",
+        paymentStatus: "unpaid",
+      },
+    });
+  }
+
+  const submitted = await prisma.taxPayable.findMany({
+    where: {
+      userId,
+      submittedAt: { not: null },
+      status: { in: ["submitted", "pending"] },
     },
+    select: { id: true, completedSteps: true, status: true },
   });
+  const incomplete = submitted
+    .filter((row) => parseCompletedSteps(row.completedSteps).length < COMPLIANT_STEP)
+    .map((row) => row.id);
+  if (incomplete.length > 0) {
+    await prisma.taxPayable.updateMany({
+      where: { id: { in: incomplete } },
+      data: { status: "pending", submittedAt: null },
+    });
+  }
 }
 
 export function step8WorkspacePatch(existing?: {

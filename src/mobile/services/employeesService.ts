@@ -302,8 +302,17 @@ export const employeesService = {
         computePensionEmployer(pensionable);
     }
     const now = new Date();
-    const dueDate = new Date(now.getFullYear(), now.getMonth(), PAYE_DUE_DAY);
-    if (dueDate <= now) dueDate.setMonth(dueDate.getMonth() + 1);
+    let dueYear = now.getUTCFullYear();
+    let dueMonth = now.getUTCMonth();
+    let dueDate = new Date(Date.UTC(dueYear, dueMonth, PAYE_DUE_DAY));
+    if (dueDate <= now) {
+      dueMonth += 1;
+      if (dueMonth > 11) {
+        dueMonth = 0;
+        dueYear += 1;
+      }
+      dueDate = new Date(Date.UTC(dueYear, dueMonth, PAYE_DUE_DAY));
+    }
     return {
       paye: {
         amount: totalPaye,

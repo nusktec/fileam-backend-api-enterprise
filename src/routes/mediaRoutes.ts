@@ -12,7 +12,8 @@ import {
 
 const router = express.Router();
 
-router.get("/view", viewMedia);
+router.get("/view", authenticate(), viewMedia);
+router.get("/signed", viewMedia);
 
 router.get("/presigned", authenticate(), getPresignedUrlForView);
 

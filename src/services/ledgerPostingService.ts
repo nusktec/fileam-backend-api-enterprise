@@ -148,8 +148,12 @@ function saleRecognitionEntries(input: {
 }): LedgerEntryDraft[] {
   const net = normalizeMoneyAmount(input.netRevenue);
   const vat = normalizeMoneyAmount(input.vatAmount);
-  const collected = normalizeMoneyAmount(input.collectedAmount);
-  const ar = normalizeMoneyAmount(input.arAmount);
+  let collected = normalizeMoneyAmount(input.collectedAmount);
+  let ar = normalizeMoneyAmount(input.arAmount);
+  const gross = normalizeMoneyAmount(net + vat);
+  if (collected > 0 && ar === 0) collected = gross;
+  if (ar > 0 && collected === 0) ar = gross;
+  if (collected === 0 && ar === 0 && gross > 0) ar = gross;
 
   const entries: LedgerEntryDraft[] = [];
 
@@ -786,6 +790,7 @@ export const ledgerPostingService = {
     cost: number,
     purchaseDate: Date,
     db: DbClient = prisma,
+    creditAccount: string = LEDGER_ACCOUNTS.BANK,
   ) {
     const amt = normalizeMoneyAmount(cost);
     if (amt <= 0) return null;
@@ -807,7 +812,7 @@ export const ledgerPostingService = {
         transactionDate: purchaseDate,
         entries: [
           line(account(assetCode), amt, 0),
-          line(account(LEDGER_ACCOUNTS.BANK), 0, amt),
+          line(account(creditAccount || LEDGER_ACCOUNTS.BANK), 0, amt),
         ],
       },
       db,

@@ -131,6 +131,27 @@ export const taxAdjustmentsService = {
       where: { clientUserId, taxYear },
     });
 
+    const { featuresAuditTrailService } = await import(
+      "../features/services/auditTrailService"
+    );
+    const { clientDisplayName } = await import(
+      "../features/services/notificationService"
+    );
+    await featuresAuditTrailService
+      .recordEvent({
+        txId: row.id,
+        clientUserId,
+        clientName: await clientDisplayName(clientUserId),
+        amount: Number(row.amount),
+        actor: consultantUserId,
+        actorType: "consultant",
+        type: "adjustment_added",
+        reason: reason,
+        category: type === "addition" ? "Income" : "Expense",
+        transactionDate: new Date(),
+      })
+      .catch(() => undefined);
+
     return {
       id: row.id,
       type: row.type,
@@ -179,9 +200,11 @@ export const taxAdjustmentsService = {
     const totalDeductions = sumOf("deduction");
     const netAdjustment = normalizeMoneyAmount(totalAddbacks - totalDeductions);
 
+    const { getClientBooksForYear } = await import("./clientBooksService");
+    const books = await getClientBooksForYear(clientUserId, taxYear);
     const cit = await citFilingService.getCalculation(clientUserId, taxYear);
     const computation = cit.computation;
-    const profitBeforeTax = normalizeMoneyAmount(computation.accountingProfit);
+    const profitBeforeTax = normalizeMoneyAmount(books.profit);
 
     return {
       year: taxYear,
@@ -266,6 +289,27 @@ export const taxAdjustmentsService = {
         },
       });
     }
+
+    const { featuresAuditTrailService } = await import(
+      "../features/services/auditTrailService"
+    );
+    const { clientDisplayName } = await import(
+      "../features/services/notificationService"
+    );
+    await featuresAuditTrailService
+      .recordEvent({
+        txId: `${clientUserId}:${taxYear}`,
+        clientUserId,
+        clientName: await clientDisplayName(clientUserId),
+        amount: 0,
+        actor: consultantUserId,
+        actorType: "consultant",
+        type: "adjustment_reviewed",
+        reason: note ?? "Tax adjustments reviewed",
+        category: "Expense",
+        transactionDate: reviewedAt,
+      })
+      .catch(() => undefined);
 
     return { reviewedAt: reviewedAt.toISOString(), reviewedBy };
   },

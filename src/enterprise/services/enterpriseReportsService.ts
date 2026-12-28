@@ -1,7 +1,6 @@
 import { Decimal } from "@prisma/client/runtime/library";
 import { prisma } from "../../config/database";
 import { PERCENT } from "../../constants/percentages";
-import { storedClientCitRate } from "./clientCitRate";
 import type { FullReportData } from "../../services/template/pdfTemplates";
 import { mergePdfBuffers } from "../../utils/mergePdfBuffers";
 import type { ParsedDateRange } from "../../utils/dateRangeQuery";
@@ -13,9 +12,17 @@ function decimalToNumber(d: Decimal | null | undefined): number {
   return Number(d);
 }
 
-export async function getTaxesSummary(linkedUserId: string) {
+export async function getTaxesSummary(
+  linkedUserId: string,
+  range?: { start: Date; end: Date; period: { from: string; to: string; label: string } },
+) {
   const payables = await prisma.taxPayable.findMany({
-    where: { userId: linkedUserId },
+    where: {
+      userId: linkedUserId,
+      ...(range
+        ? { filingDueDate: { gte: range.start, lte: range.end } }
+        : {}),
+    },
     include: { payments: { where: { status: "completed" } } },
   });
   let totalTaxLiability = 0;
@@ -26,7 +33,8 @@ export async function getTaxesSummary(linkedUserId: string) {
     "Value Added Tax": 0,
     "Companies Income Tax": 0,
     "Withholding Tax": 0,
-    "Other Taxes": 0,
+    "Personal Income Tax": 0,
+    PAYE: 0,
   };
   for (const p of payables) {
     const amt = decimalToNumber(p.totalPayable);
@@ -40,8 +48,10 @@ export async function getTaxesSummary(linkedUserId: string) {
     } else if (p.taxType === "WHT") {
       whtCollected += amt;
       breakdown["Withholding Tax"] += amt;
-    } else {
-      breakdown["Other Taxes"] += amt;
+    } else if (p.taxType === "PIT") {
+      breakdown["Personal Income Tax"] += amt;
+    } else if (p.taxType === "PAYE") {
+      breakdown.PAYE += amt;
     }
   }
   return {
@@ -50,12 +60,20 @@ export async function getTaxesSummary(linkedUserId: string) {
     citPayable,
     whtCollected,
     breakdown,
+    period: range?.period ?? null,
   };
 }
 
-export async function getVatPaymentReport(linkedUserId: string) {
+export async function getVatPaymentReport(
+  linkedUserId: string,
+  range?: { start: Date; end: Date; period: { from: string; to: string; label: string } },
+) {
   const payables = await prisma.taxPayable.findMany({
-    where: { userId: linkedUserId, taxType: "VAT" },
+    where: {
+      userId: linkedUserId,
+      taxType: "VAT",
+      ...(range ? { filingDueDate: { gte: range.start, lte: range.end } } : {}),
+    },
     include: { payments: { where: { status: "completed" } } },
   });
   let totalVatCollected = 0;
@@ -78,55 +96,84 @@ export async function getVatPaymentReport(linkedUserId: string) {
       vatOnImportedServices: 0,
       vatAdjustment: 0,
     },
+    period: range?.period ?? null,
   };
 }
 
-export async function getCitComputationReport(linkedUserId: string) {
-  const { getClientFinancialSummary } = await import("./clientDataHelper");
-  const { taxComputationService } = await import("../../mobile/services/taxComputationService");
-  const summary = await getClientFinancialSummary(linkedUserId);
-  const now = new Date();
-  const comp = await taxComputationService.getForPeriod(
-    linkedUserId,
-    now.getFullYear(),
-    now.getMonth() + 1,
-  );
-  const taxableProfit = Math.max(0, summary.netProfit);
-  const storedRate = await storedClientCitRate({ clientUserId: linkedUserId });
-  const citRate = storedRate ?? comp.cit.citRate;
-  const citPayable = taxableProfit * (citRate / PERCENT);
+export async function getCitComputationReport(
+  linkedUserId: string,
+  range?: { start: Date; end: Date; year: number; period: { from: string; to: string; label: string } },
+) {
+  const { getClientBooks } = await import("./clientBooksService");
+  const { resolveClientTaxProfile } = await import("./clientTaxProfile");
+  const year = range?.year ?? new Date().getUTCFullYear();
+  const books = range
+    ? await getClientBooks(linkedUserId, { start: range.start, end: range.end })
+    : await getClientBooks(linkedUserId, {
+        start: new Date(Date.UTC(year, 0, 1)),
+        end: new Date(Date.UTC(year, 11, 31, 23, 59, 59, 999)),
+      });
+  const profile = await resolveClientTaxProfile(linkedUserId);
+  const taxableProfit = Math.max(0, books.profit);
+  const citRate = profile.citRate;
+  const citPayable = profile.citApplicable
+    ? taxableProfit * (citRate / PERCENT)
+    : 0;
   return {
-    netProfit: summary.netProfit,
+    netProfit: books.profit,
     taxAdjustments: 0,
     adjustedProfit: taxableProfit,
     citRate,
     citPayable,
-    breakdown: comp.cit,
+    classification: profile.citClassification,
+    breakdown: {
+      status: profile.citApplicable ? "APPLICABLE" : "NOT_APPLICABLE",
+      citRate,
+      citPayable,
+    },
+    period: range?.period ?? { from: `${year}-01-01`, to: `${year}-12-31`, label: String(year) },
   };
 }
 
-export async function getWhtReport(linkedUserId: string) {
-  const payables = await prisma.taxPayable.findMany({
-    where: { userId: linkedUserId, taxType: "WHT" },
-  });
-  const total = payables.reduce(
-    (s, p) => s + decimalToNumber(p.totalPayable),
-    0,
-  );
+export async function getWhtReport(
+  linkedUserId: string,
+  range?: { start: Date; end: Date; year: number; month: number | null; period: { from: string; to: string; label: string } },
+) {
+  const { computeWhtFigures } = await import("../../mobile/services/vatWhtOverviewService");
+  const year = range?.year ?? new Date().getUTCFullYear();
+  const months = range?.month
+    ? [range.month]
+    : [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12];
+  let total = 0;
+  const breakdown = [];
+  for (const month of months) {
+    const key = `${year}-${String(month).padStart(2, "0")}`;
+    const figures = await computeWhtFigures(linkedUserId, key).catch(() => null);
+    const amount = figures ? Number(figures.totalWht ?? 0) : 0;
+    total += amount;
+    breakdown.push({ period: `${month}/${year}`, amount });
+  }
   return {
     totalWhtCollected: total,
-    breakdown: payables.map((p) => ({
-      period: `${p.periodMonth}/${p.periodYear}`,
-      amount: decimalToNumber(p.totalPayable),
-    })),
+    source: "vatWhtOverviewService.computeWhtFigures",
+    covers: "WHT deducted on qualifying payments in the selected period",
+    rateNote: "Service WHT uses the configured services rate",
+    breakdown,
+    period: range?.period ?? { from: `${year}-01-01`, to: `${year}-12-31`, label: String(year) },
   };
 }
 
-export async function getTaxWithholdingReport(linkedUserId: string) {
-  return getWhtReport(linkedUserId);
+export async function getTaxWithholdingReport(
+  linkedUserId: string,
+  range?: { start: Date; end: Date; year: number; month: number | null; period: { from: string; to: string; label: string } },
+) {
+  return getWhtReport(linkedUserId, range);
 }
 
-export async function getPayeComputationReport(linkedUserId: string) {
+export async function getPayeComputationReport(
+  linkedUserId: string,
+  range?: { period: { from: string; to: string; label: string } },
+) {
   const { employeesService } = await import("../../mobile/services/employeesService");
   const obligations = await employeesService.getObligations(linkedUserId);
   return {
@@ -134,6 +181,7 @@ export async function getPayeComputationReport(linkedUserId: string) {
     dueDate: obligations.paye.dueDate,
     note: obligations.paye.note,
     breakdown: obligations,
+    period: range?.period ?? null,
   };
 }
 
@@ -326,17 +374,7 @@ export async function exportAllReportsPdf(
 
   let sections: SectionMeta[];
 
-  if (reportRows.length > 0) {
-    sections = reportRows.map((row) => ({
-      reportType: row.reportType,
-      periodLabel: row.periodLabel,
-      periodYear: row.periodYear,
-      periodMonth: row.periodMonth,
-      generatedAt: row.generatedAt,
-      format: row.format,
-      status: row.status,
-    }));
-  } else {
+  {
     const now = new Date();
     const from =
       r?.dateFrom ??

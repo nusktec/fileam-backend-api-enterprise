@@ -38,28 +38,26 @@ export const featuresTaxOptimizerService = {
       }).catch(() => [] as Array<{ totalPayable: unknown; taxType: string }>),
     ]);
 
-    const annualRevenue = sales.reduce(
-      (s, r) => s + decimalToNumber(r.totalAmount),
-      0,
-    );
-    const annualExpenses = expenses.reduce(
-      (s, r) => s + decimalToNumber(r.totalAmount),
-      0,
-    );
-
-    const citRatePercent = assumptions?.applicationCitRate ?? 30;
-    const citRate = citRatePercent / PERCENT;
-    const deductibleExpenses = expenses
-      .filter((e) => e.isDeductible)
-      .reduce((s, e) => s + decimalToNumber(e.totalAmount), 0);
-    const taxableProfit = Math.max(0, annualRevenue - deductibleExpenses);
-    const computedTax = Math.round(taxableProfit * citRate);
-    const filedTax = taxPayables
-      .filter((t) => t.taxType === "CIT")
-      .reduce((s, t) => s + decimalToNumber(t.totalPayable), 0);
-    const currentTaxLiability = filedTax > 0 ? Math.round(filedTax) : computedTax;
+    const { getClientBooksForYear } = await import("../../services/clientBooksService");
+    const { incomeTaxForYear, resolveClientTaxProfile } = await import("../../services/clientTaxProfile");
+    const books = await getClientBooksForYear(clientUserId, y);
+    const profile = await resolveClientTaxProfile(clientUserId);
+    const incomeTax = await incomeTaxForYear(clientUserId, y);
+    const annualRevenue = books.revenue;
+    const annualExpenses = books.expenses;
+    const citRatePercent = profile.citRate;
+    const deductibleExpenses = annualExpenses;
+    const currentTaxLiability = Math.round(incomeTax.amount);
 
     const strategies: TaxOptimizeStrategy[] = [];
+    const latestJob = await prisma.enterpriseTaxOptimizeJob.findFirst({
+      where: { clientUserId, year: y, status: "complete" },
+      orderBy: { completedAt: "desc" },
+    });
+    const jobResult = latestJob?.result as { strategies?: TaxOptimizeStrategy[] } | null;
+    if (Array.isArray(jobResult?.strategies)) {
+      strategies.push(...jobResult.strategies);
+    }
     if (assumptions?.msmeExemptionEligible && currentTaxLiability > 0) {
       strategies.push({
         id: "msme",

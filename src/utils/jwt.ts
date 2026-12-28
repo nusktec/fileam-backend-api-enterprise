@@ -109,7 +109,15 @@ export const isSessionRevoked = async (sessionId: string): Promise<boolean> => {
     where: { sid: sessionId },
     select: { sid: true },
   });
-  return Boolean(row);
+  if (row) return true;
+  const session = await prisma.token.findFirst({
+    where: { id: sessionId, type: "refresh" },
+    select: { lastActiveAt: true, createdAt: true, expiresAt: true },
+  });
+  if (!session) return true;
+  if (session.expiresAt.getTime() <= Date.now()) return true;
+  const last = session.lastActiveAt ?? session.createdAt;
+  return last.getTime() < sessionInactivityCutoff().getTime();
 };
 
 export const revokeRefreshToken = async (

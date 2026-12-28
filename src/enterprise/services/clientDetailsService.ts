@@ -39,6 +39,9 @@ export async function getClientDetails(companyId: string, linkedUserId: string) 
 
   if (!user) return null;
 
+  const { resolveClientTaxProfile } = await import("./clientTaxProfile");
+  const taxProfile = await resolveClientTaxProfile(linkedUserId);
+
   const [consultantConnection, filingsSummary, filingsRecent] =
     await Promise.all([
       companyRow?.ownerId != null
@@ -78,7 +81,7 @@ export async function getClientDetails(companyId: string, linkedUserId: string) 
           tin: business.tin ?? null,
           industry: business.sector ?? null,
           turnoverBand: business.turnoverBand ?? null,
-          vatStatus: business.vatStatus ?? null,
+          vatStatus: taxProfile.vatStatus,
           city: business.city ?? null,
           website: business.website ?? null,
           contactEmail: business.contactEmail ?? null,
@@ -108,9 +111,15 @@ export async function getClientDetails(companyId: string, linkedUserId: string) 
       summary: filingsSummary,
       recent: filingsRecent,
     },
-    taxPersonaGuidance: buildTaxPersonaGuidancePayload(
-      user.taxPersona,
-      user.solopreneurRegistration,
-    ),
+    taxPersonaGuidance: (() => {
+      const payload = buildTaxPersonaGuidancePayload(
+        user.taxPersona,
+        user.solopreneurRegistration,
+      );
+      payload.applicableTaxes = taxProfile.applicableTaxes;
+      return payload;
+    })(),
+    vatClassification: taxProfile.vatClassification,
+    citClassification: taxProfile.citClassification,
   };
 }

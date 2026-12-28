@@ -48,7 +48,15 @@ export function parseLedgerPeriodQuery(query: {
   year?: unknown;
   month?: unknown;
 }): LedgerPeriod {
-  const type = String(query.period ?? "").trim().toLowerCase();
+  const inferred =
+    query.period == null || String(query.period).trim() === ""
+      ? query.month != null && String(query.month).trim() !== ""
+        ? "month"
+        : query.year != null && String(query.year).trim() !== ""
+          ? "year"
+          : ""
+      : String(query.period).trim().toLowerCase();
+  const type = inferred;
   if (type !== "month" && type !== "year") {
     throw new HttpReplyError(
       400,

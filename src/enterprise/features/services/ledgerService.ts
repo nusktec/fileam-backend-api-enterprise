@@ -7,7 +7,6 @@ import {
 } from "../../../constants/chartOfAccounts";
 import { LEDGER_BOOKS_STATUSES } from "../../../constants/ledger";
 import { normalizeMoneyAmount } from "../../../utils/monetaryAmount";
-import { PIPELINE_STAGES, RECORD_TYPES } from "../constants";
 import {
   decimalToNumber,
   formatHHmm,
@@ -50,44 +49,27 @@ function sourceLabel(referenceType: string | null): string {
   return "General ledger";
 }
 
-async function finalizedReferenceIds(clientUserId: string): Promise<{
+/** Ledger and trial balance count every posted journal, including unfinalized records. */
+function isFinalizedEntry(
+  _referenceType: string,
+  _referenceId: string | null,
+  _finalized: { saleIds: Set<string>; expenseIds: Set<string> },
+): boolean {
+  return true;
+}
+
+async function finalizedReferenceIds(_clientUserId: string): Promise<{
   saleIds: Set<string>;
   expenseIds: Set<string>;
 }> {
-  const rows = await prisma.enterprisePipelineStage.findMany({
-    where: {
-      clientUserId,
-      pipelineStage: PIPELINE_STAGES.FINALIZED,
-    },
-    select: { recordType: true, recordId: true },
-  });
-  const saleIds = new Set<string>();
-  const expenseIds = new Set<string>();
-  for (const r of rows) {
-    if (r.recordType === RECORD_TYPES.SALE) saleIds.add(r.recordId);
-    if (r.recordType === RECORD_TYPES.EXPENSE) expenseIds.add(r.recordId);
-  }
-  return { saleIds, expenseIds };
-}
-
-function isFinalizedEntry(
-  referenceType: string,
-  referenceId: string | null,
-  finalized: { saleIds: Set<string>; expenseIds: Set<string> },
-): boolean {
-  if (!referenceId) return true;
-  const t = referenceType.toUpperCase();
-  if (t.includes("SALE") || t.includes("PAYER")) {
-    return finalized.saleIds.has(referenceId);
-  }
-  if (t.includes("EXPENSE") || t.includes("BENEFICIARY")) {
-    return finalized.expenseIds.has(referenceId);
-  }
-  return true;
+  return { saleIds: new Set(), expenseIds: new Set() };
 }
 
 export const featuresLedgerService = {
   async getLedger(clientUserId: string, year: number, month: number) {
+    const { repairExpenseDebits, repairMissingJournals } = await import("../../services/clientBooksService");
+    await repairMissingJournals(clientUserId).catch(() => undefined);
+    await repairExpenseDebits(clientUserId).catch(() => undefined);
     const bounds = periodBounds(year, month);
     const finalized = await finalizedReferenceIds(clientUserId);
 

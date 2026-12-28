@@ -26,6 +26,12 @@ function daysUntil(d: Date): number {
 }
 
 export async function getFilingsSummary(linkedUserId: string) {
+  const { reopenPrematurelyClosedFilings } = await import(
+    "../../constants/filingStatusRules"
+  );
+  const { taxPayablesService } = await import("../../mobile/services/taxPayablesService");
+  await taxPayablesService.ensurePayablesForUser(linkedUserId);
+  await reopenPrematurelyClosedFilings(linkedUserId);
   const payables = await prisma.taxPayable.findMany({
     where: { userId: linkedUserId },
     include: { payments: { where: { status: "completed" } } },
@@ -70,11 +76,22 @@ export async function getFilingsSummary(linkedUserId: string) {
     }
   }
 
+  const items = payables.map((p) => ({
+    id: p.id,
+    taxType: p.taxType,
+    periodYear: p.periodYear,
+    periodMonth: p.periodMonth,
+    dueDate: p.filingDueDate,
+    status: p.status,
+    amount: decimalToNumber(p.totalPayable),
+  }));
+
   return {
     submitted: { count: submitted, days: submittedDays },
     inProgress: { count: inProgress, days: inProgressDays },
     today: { count: todayCount, days: todayDays },
     overdue: { count: overdue, days: overdueDays },
+    items,
   };
 }
 
@@ -294,7 +311,9 @@ export async function createFiling(
 
   const dueDate =
     data.dueDate ??
-    new Date(data.periodYear, data.periodMonth, 21);
+    (taxType === "PAYE"
+      ? new Date(Date.UTC(data.periodYear, data.periodMonth, 10))
+      : new Date(data.periodYear, data.periodMonth, 21));
   const paid = data.paymentStatus === "paid";
 
   if (taxType === "VAT") {
@@ -420,6 +439,24 @@ export async function getFilingReport(
       orderBy: { generatedAt: "desc" },
     }));
 
+  const { filingReadinessChecks, completionFromChecks } = await import(
+    "../../constants/filingReadiness"
+  );
+  const checks = filingReadinessChecks({
+    taxType: payable.taxType,
+    filingId: payable.id,
+    currentStep: payable.currentStep,
+    completedSteps: payable.completedSteps,
+    submittedAt: payable.submittedAt,
+    documentUrl: payable.documentUrl,
+    submissionProofUrl: payable.submissionProofUrl,
+    receiptUrl: payable.receiptUrl,
+    paymentReceiptUrl: payable.paymentReceiptUrl,
+    rrr: payable.rrr,
+    status: payable.status,
+  });
+  const completion = completionFromChecks(checks);
+
   if (fallbackReport) {
     return {
       id: fallbackReport.id,
@@ -433,6 +470,8 @@ export async function getFilingReport(
         fallbackReport.documentUrl ?? payable.documentUrl ?? undefined,
       format: fallbackReport.format,
       taxType: payable.taxType,
+      completionPercent: completion.completionPercent,
+      completion: completion.completion,
     };
   }
 
@@ -448,5 +487,7 @@ export async function getFilingReport(
     format: undefined,
     taxType: payable.taxType,
     hasGeneratedReport: false,
+    completionPercent: completion.completionPercent,
+    completion: completion.completion,
   };
 }

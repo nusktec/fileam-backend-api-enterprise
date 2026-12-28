@@ -107,7 +107,7 @@ async function filingDeadlineNotifications(
               body: `${clientName} — ${period} ${f.taxType} return was due on ${formatDate(f.filingDueDate)} and has not been submitted.`,
               clientId: f.userId,
               clientName,
-              actionUrl: `/clients/${f.userId}/filings`,
+              actionUrl: `/clients/${f.userId}/transactions`,
               dedupeKey: `filing_overdue:${f.id}:${consultantUserId}`,
             }
           : {
@@ -117,7 +117,7 @@ async function filingDeadlineNotifications(
               body: `${clientName} — ${period} ${f.taxType} return is due on ${formatDate(f.filingDueDate)}.`,
               clientId: f.userId,
               clientName,
-              actionUrl: `/clients/${f.userId}/filings`,
+              actionUrl: `/clients/${f.userId}/transactions`,
               dedupeKey: `filing_due:${f.id}:${days}:${consultantUserId}`,
             },
       );
@@ -154,7 +154,7 @@ async function amendmentClosingNotifications(
           body: `${clientName} — the amendment window for tax year ${taxYear} closes on 31 Dec ${taxYear + 2} (${plural(days, "day")} left).`,
           clientId: userId,
           clientName,
-          actionUrl: `/clients/${userId}/tax-adjustments`,
+          actionUrl: `/clients/${userId}`,
           dedupeKey: `amendment_closing:${userId}:${taxYear}:${consultantUserId}`,
         });
       }
@@ -209,10 +209,52 @@ async function complianceNotifications(
           : `${clientName} — ${o.type} remittance for ${o.period} is due on ${formatDate(o.dueDate)}.`,
         clientId: o.userId,
         clientName,
-        actionUrl: `/clients/${o.userId}/payroll`,
+        actionUrl: `/clients/${o.userId}`,
         dedupeKey: `compliance_alert:${o.id}:${overdue ? "overdue" : "upcoming"}:${consultantUserId}`,
       });
     }
+  }
+}
+
+async function groupAndClearFilingAlerts(): Promise<void> {
+  const open = await prisma.enterpriseNotification.findMany({
+    where: {
+      read: false,
+      type: { in: ["filing_due", "filing_overdue", "compliance_alert"] },
+    },
+    orderBy: { createdAt: "desc" },
+  });
+  const keep = new Set<string>();
+  for (const row of open) {
+    const filingId = (row.dedupeKey ?? "").split(":")[1];
+    if (filingId) {
+      const payable = await prisma.taxPayable.findUnique({
+        where: { id: filingId },
+        select: { submittedAt: true, status: true },
+      });
+      if (
+        payable &&
+        (payable.submittedAt ||
+          payable.status === "paid" ||
+          payable.status === "overpaid" ||
+          payable.status === "submitted")
+      ) {
+        await prisma.enterpriseNotification.update({
+          where: { id: row.id },
+          data: { read: true },
+        });
+        continue;
+      }
+    }
+    const groupKey = `${row.consultantUserId}:${row.clientId ?? ""}:${row.type}`;
+    if (keep.has(groupKey) && row.createdAt.getTime() < Date.now() - 86_400_000) {
+      await prisma.enterpriseNotification.update({
+        where: { id: row.id },
+        data: { read: true },
+      });
+      continue;
+    }
+    keep.add(groupKey);
   }
 }
 
@@ -227,6 +269,7 @@ export async function runNotificationJobs(now: Date = new Date()): Promise<void>
     await filingDeadlineNotifications(clients, today);
     await amendmentClosingNotifications(clients, today);
     await complianceNotifications(clients, today);
+    await groupAndClearFilingAlerts();
   } catch (error) {
     console.error("Notification jobs failed:", error);
   } finally {

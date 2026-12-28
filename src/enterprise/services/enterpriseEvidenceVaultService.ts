@@ -5,13 +5,17 @@ import type { EvidenceVaultUploadInput, EvidenceVaultSignInput } from "../../int
 import { enterpriseFinancialsService } from "./enterpriseFinancialsService";
 
 const EVIDENCE_CATEGORIES = [
-  "Contracts",
-  "Receipts",
-  "Legal Documents",
-  "Reports",
-  "Invoices",
-  "Tax Documents",
-  "Other",
+  "Sales-Transactions",
+  "Purchase-Invoices",
+  "Expense-Transactions",
+  "Assets",
+  "Payroll",
+  "Tax-Filings",
+  "Bank-Statement-Analysis",
+  "Accounts-Receivable",
+  "Accounts-Payable",
+  "Inventory-Transactions",
+  "Ledger-Watch-Findings",
 ];
 const DOCUMENT_STATUSES = ["Pending", "Approved", "Rejected"];
 const STORAGE_LIMIT_GB = 5;
@@ -25,7 +29,20 @@ export const enterpriseEvidenceVaultService = {
     if (!categories) return null;
     const total = categories.reduce((s, c) => s + c.count, 0);
     const storage = linkedUserId
-      ? { usedGb: 0, limitGb: STORAGE_LIMIT_GB, usedKb: 0 }
+      ? await (async () => {
+          const { evidenceVaultService } = await import(
+            "../../mobile/services/evidenceVaultService"
+          );
+          const docs = await evidenceVaultService.listDocuments(linkedUserId);
+          let totalKb = 0;
+          for (const d of docs) totalKb += d.fileSizeKb ?? 0;
+          const usedGb = totalKb / (1024 * 1024);
+          return {
+            usedGb: Math.round(usedGb * PERCENT_TWO_DECIMAL_ROUND) / PERCENT_TWO_DECIMAL_ROUND,
+            limitGb: STORAGE_LIMIT_GB,
+            usedKb: totalKb,
+          };
+        })()
       : await this.getStorageUsage(companyId);
     const byName = Object.fromEntries(categories.map((c) => [c.name, c.count]));
     return {
@@ -34,11 +51,12 @@ export const enterpriseEvidenceVaultService = {
       storage: storage ?? { usedGb: 0, limitGb: STORAGE_LIMIT_GB, usedKb: 0 },
       metrics: {
         allDocument: total,
-        invoice: byName["Invoices"] ?? byName["Invoice"] ?? 0,
-        receipts: byName["Receipts"] ?? 0,
-        vatSchedules: byName["Tax Documents"] ?? 0,
-        filings: 0,
-        whtCerts: 0,
+        invoice: byName["Sales-Transactions"] ?? 0,
+        receipts: byName["Expense-Transactions"] ?? 0,
+        vatSchedules: byName["Tax-Filings"] ?? 0,
+        filings: byName["Tax-Filings"] ?? 0,
+        whtCerts: byName["Tax-Filings"] ?? 0,
+        byCategory: byName,
       },
     };
   },
@@ -50,10 +68,9 @@ export const enterpriseEvidenceVaultService = {
       const counts: Record<string, number> = {};
       for (const c of EVIDENCE_CATEGORIES) counts[c] = 0;
       for (const d of docs) {
-        const cat = EVIDENCE_CATEGORIES.includes(d.category as never)
-          ? d.category
-          : "Other";
-        counts[cat] = (counts[cat] ?? 0) + 1;
+        if (EVIDENCE_CATEGORIES.includes(d.category as never)) {
+          counts[d.category] = (counts[d.category] ?? 0) + 1;
+        }
       }
       return Object.entries(counts).map(([name, count]) => ({
         name,
@@ -147,43 +164,39 @@ export const enterpriseEvidenceVaultService = {
   ) {
     if (linkedUserId) {
       const { evidenceVaultService } = await import("../../mobile/services/evidenceVaultService");
-      const catMap: Record<string, string> = {
-        Invoices: "Sales-Transactions",
-        Receipts: "Expense-Transactions",
-        "VAT Schedules": "Tax-Filings",
-        "WHT Notes": "Tax-Filings",
-        "Legal Documents": "Tax-Filings",
-        Reports: "Tax-Filings",
-        Contracts: "Tax-Filings",
-        "Tax Documents": "Tax-Filings",
-        Other: "all",
-        "Sales-Transactions": "Sales-Transactions",
-        "Expense-Transactions": "Expense-Transactions",
-        "Tax-Filings": "Tax-Filings",
-        Assets: "Assets",
-        Payroll: "Payroll",
-      };
-      const mobileCat =
-        filters?.category && filters.category !== "all"
-          ? catMap[filters.category] ?? filters.category
-          : undefined;
+      if (
+        filters?.category &&
+        filters.category !== "all" &&
+        !EVIDENCE_CATEGORIES.includes(filters.category)
+      ) {
+        const { HttpReplyError } = await import("../../utils/httpReplyError");
+        throw new HttpReplyError(
+          400,
+          `Invalid category. Must be one of: all, ${EVIDENCE_CATEGORIES.join(", ")}`,
+        );
+      }
       const docs = await evidenceVaultService.listDocuments(linkedUserId, {
         search: filters?.search,
-        category: mobileCat,
+        category: filters?.category && filters.category !== "all" ? filters.category : undefined,
         dateFrom: filters?.dateFrom,
         dateTo: filters?.dateTo,
       });
       const page = opts?.page ?? 1;
       const limit = Math.min(Math.max(1, opts?.limit ?? 10), 100);
       const start = (page - 1) * limit;
-      const data = docs.slice(start, start + limit).map((d) => ({
-        id: d.id,
-        documentName: d.name,
-        category: d.category,
-        dateUploaded: d.date,
-        status: "Recorded",
-        fileUrl: d.documentUrl,
-      }));
+      const { toSignedFileUrl } = await import("../../utils/signedFileUrl");
+      const data = await Promise.all(
+        docs.slice(start, start + limit).map(async (d) => ({
+          id: d.id,
+          documentName: d.name,
+          category: d.category,
+          dateUploaded: d.date,
+          status: "Recorded",
+          fileUrl: await toSignedFileUrl(d.documentUrl),
+          fileSize: d.fileSizeKb != null ? d.fileSizeKb * 1024 : null,
+          mimeType: null as string | null,
+        })),
+      );
       return { data, total: docs.length, page, limit };
     }
     const company = await prisma.company.findUnique({
@@ -232,23 +245,56 @@ export const enterpriseEvidenceVaultService = {
       }),
       prisma.enterpriseEvidenceDocument.count({ where }),
     ]);
-    const data = list.map((d) => ({
-      id: d.id,
-      documentName: d.documentName,
-      category: d.category,
-      dateUploaded: d.documentDate,
-      status: d.status,
-      fileUrl: d.fileUrl,
-    }));
+    const { toSignedFileUrl } = await import("../../utils/signedFileUrl");
+    const data = await Promise.all(
+      list.map(async (d) => ({
+        id: d.id,
+        documentName: d.documentName,
+        category: d.category,
+        dateUploaded: d.documentDate,
+        status: d.status,
+        fileUrl: await toSignedFileUrl(d.fileUrl),
+        fileSize: d.fileSizeKb != null ? d.fileSizeKb * 1024 : null,
+        mimeType: null as string | null,
+      })),
+    );
     return { data, total, page, limit };
   },
 
-  async getDocument(companyId: string, documentId: string) {
+  async getDocument(
+    companyId: string,
+    documentId: string,
+    linkedUserId?: string,
+  ) {
+    if (linkedUserId) {
+      const { evidenceVaultService } = await import(
+        "../../mobile/services/evidenceVaultService"
+      );
+      const doc = await evidenceVaultService.getDocumentById(
+        linkedUserId,
+        documentId,
+      );
+      if (!doc) return null;
+      const { toSignedFileUrl } = await import("../../utils/signedFileUrl");
+      return {
+        id: doc.id,
+        documentName: doc.name,
+        category: doc.category,
+        documentDate: doc.date,
+        status: "Recorded",
+        fileUrl: await toSignedFileUrl(doc.documentUrl),
+        fileSize: doc.fileSizeKb != null ? doc.fileSizeKb * 1024 : null,
+        mimeType: null,
+        linkedRecord: doc.linkedRecord,
+      };
+    }
     const doc = await prisma.enterpriseEvidenceDocument.findFirst({
       where: { id: documentId, companyId },
       include: { signature: true },
     });
-    return doc;
+    if (!doc) return null;
+    const { toSignedFileUrl } = await import("../../utils/signedFileUrl");
+    return { ...doc, fileUrl: await toSignedFileUrl(doc.fileUrl) };
   },
 
   async getApprovers(_companyId: string) {
@@ -414,7 +460,11 @@ export const enterpriseEvidenceVaultService = {
       where: { id: documentId, companyId },
     });
     if (!doc) return null;
-    return { previewUrl: doc.fileUrl ?? null, documentName: doc.documentName };
+    const { toSignedFileUrl } = await import("../../utils/signedFileUrl");
+    return {
+      previewUrl: await toSignedFileUrl(doc.fileUrl),
+      documentName: doc.documentName,
+    };
   },
 
   async signDocument(

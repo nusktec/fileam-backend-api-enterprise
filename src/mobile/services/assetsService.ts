@@ -11,6 +11,7 @@ import {
   TRANSFER_STATUSES,
   isAssetInReviewStatus,
   isAssetOnBooks,
+  isValidAssetType,
   normalizeDepreciationMethod,
   type AssetStatus,
   type DepreciationMethod,
@@ -899,6 +900,9 @@ export const assetsService = {
       businessUsePercent: number;
     },
   ) {
+    if (!isValidAssetType(String(data.assetType ?? ""))) {
+      throw new HttpReplyError(400, "Invalid asset type");
+    }
     assertMonetaryAmountInRange(data.purchaseCost, "purchaseCost");
     assertMonetaryAmountInRange(data.residualValue, "residualValue");
     if (data.depreciationRate != null) {
@@ -971,12 +975,14 @@ export const assetsService = {
       });
       return row;
     });
-    await ledgerPostingService.postAssetPurchase(
-      userId,
-      asset.id,
-      data.purchaseCost,
-      purchaseDate,
-    );
+    if (!data.assignToConsultant) {
+      await ledgerPostingService.postAssetPurchase(
+        userId,
+        asset.id,
+        data.purchaseCost,
+        purchaseDate,
+      );
+    }
     return mapAssetRow(asset);
   },
 
@@ -1013,6 +1019,9 @@ export const assetsService = {
       );
     }
 
+    if (data.assetType != null && !isValidAssetType(String(data.assetType))) {
+      throw new HttpReplyError(400, "Invalid asset type");
+    }
     if (data.purchaseCost != null) {
       assertMonetaryAmountInRange(data.purchaseCost, "purchaseCost");
     }

@@ -1,5 +1,4 @@
 import { prisma } from "../../config/database";
-import { CIT_RATE_STANDARD_PERCENT } from "../../constants/percentages";
 
 /**
  * Stored client CIT rate in percentage points, or null when the client
@@ -28,14 +27,24 @@ export async function storedClientCitRate(opts: {
 }
 
 /**
- * Client CIT rate in percentage points.
- * Uses the stored `applicationCitRate`. When the client has no assumptions row,
- * the rate is the column default (30).
+ * Client CIT rate in percentage points from classification:
+ * individuals 0, small companies 0, other companies 30.
  */
 export async function clientApplicationCitRate(opts: {
   clientUserId?: string | null;
   companyId?: string | null;
 }): Promise<number> {
-  const stored = await storedClientCitRate(opts);
-  return stored ?? CIT_RATE_STANDARD_PERCENT;
+  let userId = opts.clientUserId ?? null;
+  if (!userId && opts.companyId) {
+    const company = await prisma.company.findUnique({
+      where: { id: opts.companyId },
+      select: { linkedUserId: true },
+    });
+    userId = company?.linkedUserId ?? null;
+  }
+  if (userId) {
+    const { classifiedCitRate } = await import("./clientTaxProfile");
+    return classifiedCitRate(userId);
+  }
+  return 0;
 }

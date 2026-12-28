@@ -4,6 +4,7 @@ import { taxComputationService } from "./taxComputationService";
 import {
   TAX_PAYABLES_SCOPE_NOTE,
   monthlyFilingDueDateUtc,
+  payeFilingDueDateUtc,
   type TaxType,
   type PayableStatus,
 } from "../../constants/taxPayable";
@@ -46,6 +47,14 @@ function getPaymentLink(payableId: string, storedLink: string | null): string {
 
 function getMonthlyFilingDueDate(year: number, month: number): Date {
   return monthlyFilingDueDateUtc(year, month);
+}
+
+function getDueDateForTax(taxType: TaxType, year: number, month: number): Date {
+  if (taxType === "PAYE") return payeFilingDueDateUtc(year, month);
+  if (taxType === "CIT" || taxType === "PIT") {
+    return getAnnualFilingDueDate(taxType, year);
+  }
+  return getMonthlyFilingDueDate(year, month);
 }
 
 function getAnnualFilingDueDate(taxType: TaxType, year: number): Date {
@@ -113,7 +122,7 @@ async function filingAmountsForPeriod(
 ): Promise<Array<{ taxType: TaxType; amountDue: number }>> {
   const periodKey = periodKeyForFigures(year, month);
   const persona = await taxComputationService.getPersonaPayloadForUser(userId);
-  const isPayeePersona = persona.taxPersonaGuidance.taxPersona === "PAYEE";
+  const flags = persona.taxPersonaGuidance.applicableTaxes;
 
   const [vat, wht, citPayable, pitPayable, payeDue] = await Promise.all([
     computeVatFigures(userId, periodKey)
@@ -134,21 +143,21 @@ async function filingAmountsForPeriod(
         ),
       )
       .catch(() => 0),
-    isPayeePersona
-      ? sumPayeForCalendarMonth(userId, year, month)
-      : payrollService
+    flags.paye
+      ? payrollService
           .getPayee(userId, periodKey)
           .then((r) => normalizeMoneyAmount(r.summary.amountDue))
-          .catch(() => 0),
+          .catch(() => sumPayeForCalendarMonth(userId, year, month).catch(() => 0))
+      : Promise.resolve(0),
   ]);
 
-  return [
-    { taxType: "VAT", amountDue: vat },
-    { taxType: "WHT", amountDue: wht },
-    { taxType: "PAYE", amountDue: payeDue },
-    { taxType: "CIT", amountDue: citPayable },
-    { taxType: "PIT", amountDue: pitPayable },
-  ];
+  const rows: Array<{ taxType: TaxType; amountDue: number }> = [];
+  if (flags.vat) rows.push({ taxType: "VAT", amountDue: vat });
+  if (flags.wht) rows.push({ taxType: "WHT", amountDue: wht });
+  if (flags.paye) rows.push({ taxType: "PAYE", amountDue: payeDue });
+  if (flags.cit) rows.push({ taxType: "CIT", amountDue: citPayable });
+  if (flags.pit) rows.push({ taxType: "PIT", amountDue: pitPayable });
+  return rows;
 }
 
 export function totalsFromFilingAmounts(
@@ -205,31 +214,40 @@ async function upsertPayableRow(input: {
   }
 
   if (input.amountDue <= 0) {
-    if (
-      existing &&
-      totalPaid === 0 &&
-      !keepPaid &&
-      !keepSubmitted &&
-      existing.status === "pending"
-    ) {
-      await prisma.taxPayable.delete({ where: { id: existing.id } });
-    } else if (existing) {
-      const penalties = decimalToNumber(existing.penalties);
-      const totalPayable = input.amountDue + penalties;
-      const status = keepPaid
-        ? existing.status
-        : keepSubmitted
-          ? "submitted"
-          : derivePayableStatus(totalPayable, totalPaid);
-      await prisma.taxPayable.update({
-        where: { id: existing.id },
-        data: {
-          amountDue: new Decimal(0),
-          totalPayable: new Decimal(Math.max(0, totalPayable)),
-          status,
+    const penalties = existing ? decimalToNumber(existing.penalties) : 0;
+    const totalPayable = Math.max(0, input.amountDue + penalties);
+    const status = keepPaid
+      ? existing!.status
+      : keepSubmitted
+        ? "submitted"
+        : derivePayableStatus(totalPayable, totalPaid);
+    await prisma.taxPayable.upsert({
+      where: {
+        userId_taxType_periodYear_periodMonth: {
+          userId: input.userId,
+          taxType: input.taxType,
+          periodYear: input.periodYear,
+          periodMonth: input.periodMonth,
         },
-      });
-    }
+      },
+      create: {
+        userId: input.userId,
+        taxType: input.taxType,
+        periodYear: input.periodYear,
+        periodMonth: input.periodMonth,
+        amountDue: new Decimal(0),
+        penalties: new Decimal(penalties),
+        totalPayable: new Decimal(totalPayable),
+        filingDueDate: input.filingDueDate,
+        status,
+      },
+      update: {
+        amountDue: new Decimal(0),
+        totalPayable: new Decimal(totalPayable),
+        filingDueDate: input.filingDueDate,
+        status,
+      },
+    });
     return;
   }
 
@@ -342,12 +360,7 @@ export const taxPayablesService = {
       if ((taxType === "PIT" || taxType === "CIT") && month !== 12) {
         continue;
       }
-      const filingDueDate =
-        taxType === "CIT"
-          ? getAnnualFilingDueDate("CIT", year)
-          : taxType === "PIT"
-            ? getAnnualFilingDueDate("PIT", year)
-            : getMonthlyFilingDueDate(year, month);
+      const filingDueDate = getDueDateForTax(taxType, year, month);
       await upsertPayableRow({
         userId,
         taxType,
@@ -357,6 +370,29 @@ export const taxPayablesService = {
         filingDueDate,
       });
     }
+
+    const persona = await taxComputationService.getPersonaPayloadForUser(userId);
+    const flags = persona.taxPersonaGuidance.applicableTaxes;
+    const applicable = new Set(
+      (["VAT", "WHT", "PAYE", "CIT", "PIT"] as TaxType[]).filter((t) => {
+        if (t === "VAT") return flags.vat;
+        if (t === "WHT") return flags.wht;
+        if (t === "PAYE") return flags.paye;
+        if (t === "CIT") return flags.cit;
+        if (t === "PIT") return flags.pit;
+        return false;
+      }),
+    );
+    await prisma.taxPayable.deleteMany({
+      where: {
+        userId,
+        periodYear: year,
+        periodMonth: month,
+        taxType: { notIn: [...applicable] },
+        status: { in: ["pending", "draft"] },
+        submittedAt: null,
+      },
+    });
   },
 
   async ensurePayablesForUser(userId: string, monthsBack = 12) {
@@ -364,12 +400,16 @@ export const taxPayablesService = {
     const anchorYear = now.getUTCFullYear();
     const anchorMonth = now.getUTCMonth() + 1;
     const periods: Array<{ year: number; month: number }> = [];
-    for (let i = 0; i <= monthsBack; i++) {
+    for (let i = -1; i <= monthsBack; i++) {
       let month = anchorMonth - i;
       let year = anchorYear;
       while (month < 1) {
         month += 12;
         year -= 1;
+      }
+      while (month > 12) {
+        month -= 12;
+        year += 1;
       }
       periods.push({ year, month });
     }

@@ -9,6 +9,13 @@ export function sendNotFound(
   res.status(HttpStatusCode.NOT_FOUND).json(outJson(false, message, null));
 }
 
+export function sendForbidden(
+  res: Response,
+  message: string = "Access denied",
+): void {
+  res.status(HttpStatusCode.FORBIDDEN).json(outJson(false, message, null));
+}
+
 export function sendBadRequest(res: Response, message: string): void {
   res.status(HttpStatusCode.BAD_REQUEST).json(outJson(false, message, null));
 }

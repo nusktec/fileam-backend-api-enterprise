@@ -60,6 +60,13 @@ export async function getGlobalDashboard(consultantUserId: string) {
     };
   }
 
+  const { getClientDashboard } = await import("./clientDashboardService");
+  let summedTaxDue = 0;
+  for (const id of clientUserIds) {
+    const dash = await getClientDashboard(id);
+    summedTaxDue += dash?.metricData.taxDueThisMonth ?? 0;
+  }
+
   const [connectionsWithUsers, payables, users] = await Promise.all([
     prisma.consultantConnection.findMany({
       where: { consultantUserId, status: "active" },
@@ -102,17 +109,14 @@ export async function getGlobalDashboard(consultantUserId: string) {
     const due = new Date(p.filingDueDate);
     due.setHours(0, 0, 0, 0);
 
-    if (p.periodYear === thisYear && p.periodMonth === thisMonth) {
-      const remaining = totalPayable - totalPaid;
-      if (remaining > 0) {
-        taxDueThisMonth += remaining;
-      }
-    }
+    void totalPayable;
+    void totalPaid;
 
     const isOverdue = due < today && (p.status !== "paid" && totalPaid < totalPayable);
     if (isOverdue) complianceRiskCount++;
   }
 
+  taxDueThisMonth = summedTaxDue;
   potentialTaxSavings = Math.min(
     taxDueThisMonth * ENTERPRISE_POTENTIAL_TAX_SAVINGS_RATE,
     ENTERPRISE_POTENTIAL_TAX_SAVINGS_CAP_NGN,

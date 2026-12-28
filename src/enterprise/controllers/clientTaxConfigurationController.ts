@@ -37,17 +37,31 @@ export async function putTaxConfiguration(
     stampDuties?: boolean;
   };
   try {
-    const config = await upsertTaxConfiguration(companyId, data);
+    await upsertTaxConfiguration(companyId, data);
     const full = await getTaxConfiguration(companyId, req.linkedUserId);
-    sendResult(res, "Tax configuration updated", {
-      ...full,
-      vat: config.vat,
-      paye: config.paye,
-      wht: config.wht,
-      cit: config.cit,
-      pit: config.pit,
-      stampDuties: config.stampDuties,
-    });
+    if (req.linkedUserId) {
+      const { featuresAuditTrailService } = await import(
+        "../features/services/auditTrailService"
+      );
+      const { clientDisplayName } = await import(
+        "../features/services/notificationService"
+      );
+      await featuresAuditTrailService
+        .recordEvent({
+          txId: companyId,
+          clientUserId: req.linkedUserId,
+          clientName: await clientDisplayName(req.linkedUserId),
+          amount: 0,
+          actor: req.user?.id ?? "consultant",
+          actorType: "CONSULTANT" as never,
+          type: "tax_config_changed",
+          reason: "Tax configuration updated",
+          category: "EXPENSE" as never,
+          transactionDate: new Date(),
+        })
+        .catch(() => undefined);
+    }
+    sendResult(res, "Tax configuration updated", full);
   } catch {
     sendServerError(res, "Failed to update tax configuration");
   }

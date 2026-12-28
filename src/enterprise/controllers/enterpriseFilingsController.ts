@@ -9,6 +9,7 @@ import {
   sendCreated,
   sendServerError,
   sendBadRequest,
+  sendForbidden,
 } from "../utils/controllerHelpers";
 import { sendPaginated } from "../../utils/responseHelpers";
 import {
@@ -116,6 +117,22 @@ async function submitClientFilingReturnForType(
     submissionReference?: string;
   };
   try {
+    const { assertConsultantFilingAuthorized } = await import(
+      "../../utils/consultantClientAccess"
+    );
+    const auth = await assertConsultantFilingAuthorized(
+      req.user!.id,
+      linkedUserId,
+    );
+    if (!auth.ok) {
+      sendForbidden(
+        res,
+        auth.reason === "filing_not_authorized"
+          ? "Client has not authorized filing"
+          : "Client is not connected to this consultant.",
+      );
+      return;
+    }
     const result = await createFiling(linkedUserId, {
       taxType,
       periodYear: Number(data.periodYear),
@@ -137,6 +154,26 @@ async function submitClientFilingReturnForType(
       sendNotFound(res, "Failed to submit return");
       return;
     }
+    const { featuresAuditTrailService } = await import(
+      "../features/services/auditTrailService"
+    );
+    const { clientDisplayName } = await import(
+      "../features/services/notificationService"
+    );
+    await featuresAuditTrailService
+      .recordEvent({
+        txId: String((result as { id?: string }).id ?? `${taxType}-${data.periodYear}`),
+        clientUserId: linkedUserId,
+        clientName: await clientDisplayName(linkedUserId),
+        amount: Number(data.amount),
+        actor: req.user?.id ?? "consultant",
+        actorType: "consultant",
+        type: "filing_submitted",
+        reason: `${taxType} return submitted`,
+        category: "Expense",
+        transactionDate: new Date(),
+      })
+      .catch(() => undefined);
     sendCreated(res, successMessage, result);
   } catch (error) {
     if (error instanceof HttpReplyError) {
@@ -269,6 +306,22 @@ export async function createFilingHandler(
   };
   const taxType = (data.taxType ?? "").trim().toUpperCase();
   try {
+    const { assertConsultantFilingAuthorized } = await import(
+      "../../utils/consultantClientAccess"
+    );
+    const auth = await assertConsultantFilingAuthorized(
+      req.user!.id,
+      linkedUserId,
+    );
+    if (!auth.ok) {
+      sendForbidden(
+        res,
+        auth.reason === "filing_not_authorized"
+          ? "Client has not authorized filing"
+          : "Client is not connected to this consultant.",
+      );
+      return;
+    }
     const result = await createFiling(linkedUserId, {
       taxType,
       periodYear: Number(data.periodYear),
@@ -325,6 +378,22 @@ export async function submitClientVatReturnHandler(
     submissionReference?: string;
   };
   try {
+    const { assertConsultantFilingAuthorized } = await import(
+      "../../utils/consultantClientAccess"
+    );
+    const auth = await assertConsultantFilingAuthorized(
+      req.user!.id,
+      linkedUserId,
+    );
+    if (!auth.ok) {
+      sendForbidden(
+        res,
+        auth.reason === "filing_not_authorized"
+          ? "Client has not authorized filing"
+          : "Client is not connected to this consultant.",
+      );
+      return;
+    }
     const result = await submitClientVatReturn(linkedUserId, {
       periodYear: Number(data.periodYear),
       periodMonth: Number(data.periodMonth),
@@ -345,6 +414,26 @@ export async function submitClientVatReturnHandler(
       sendNotFound(res, "Failed to submit VAT return");
       return;
     }
+    const { featuresAuditTrailService } = await import(
+      "../features/services/auditTrailService"
+    );
+    const { clientDisplayName } = await import(
+      "../features/services/notificationService"
+    );
+    await featuresAuditTrailService
+      .recordEvent({
+        txId: String((result as { id?: string }).id ?? `VAT-${data.periodYear}`),
+        clientUserId: linkedUserId,
+        clientName: await clientDisplayName(linkedUserId),
+        amount: Number(data.amount),
+        actor: req.user?.id ?? "consultant",
+        actorType: "consultant",
+        type: "filing_submitted",
+        reason: "VAT return submitted",
+        category: "Expense",
+        transactionDate: new Date(),
+      })
+      .catch(() => undefined);
     sendCreated(res, "VAT return submitted", result);
   } catch (error) {
     if (error instanceof HttpReplyError) {
@@ -429,5 +518,156 @@ export async function getFilingByIdHandler(
     sendResult(res, "Filing", data);
   } catch {
     sendServerError(res, "Failed to get filing");
+  }
+}
+
+async function workspacePathForFiling(
+  linkedUserId: string,
+  filingId: string,
+): Promise<{ path: "vat" | "wht" | "pit" | "cit"; taxType: string } | null> {
+  const { prisma } = await import("../../config/database");
+  const row = await prisma.taxPayable.findFirst({
+    where: { id: filingId, userId: linkedUserId },
+    select: { taxType: true },
+  });
+  if (!row) return null;
+  const path = row.taxType.trim().toLowerCase();
+  if (path === "vat" || path === "wht" || path === "pit" || path === "cit") {
+    return { path, taxType: row.taxType };
+  }
+  return null;
+}
+
+export async function completeFilingStepHandler(
+  req: IRequest,
+  res: Response,
+): Promise<void> {
+  const linkedUserId = req.linkedUserId!;
+  const filingId = getParam(req.params, "filingId");
+  const step = Number(req.body?.step ?? req.body?.currentStep);
+  try {
+    const ws = await workspacePathForFiling(linkedUserId, filingId);
+    if (!ws) {
+      sendNotFound(res, "Filing not found");
+      return;
+    }
+    const { filingWorkspaceService } = await import(
+      "../../mobile/services/filingWorkspaceService"
+    );
+    const completed = Array.isArray(req.body?.completedSteps)
+      ? req.body.completedSteps
+      : Number.isFinite(step)
+        ? Array.from({ length: step }, (_, i) => i + 1)
+        : undefined;
+    const data = await filingWorkspaceService.update(linkedUserId, ws.path, {
+      id: filingId,
+      currentStep: Number.isFinite(step) ? step : undefined,
+      completedSteps: completed,
+    });
+    sendResult(res, "Filing step completed", data);
+  } catch (error) {
+    if (error instanceof HttpReplyError) {
+      res.status(error.statusCode).json({ success: false, message: error.message });
+      return;
+    }
+    sendServerError(res, "Failed to complete filing step");
+  }
+}
+
+export async function uploadFilingProofHandler(
+  req: IRequest,
+  res: Response,
+): Promise<void> {
+  const linkedUserId = req.linkedUserId!;
+  const filingId = getParam(req.params, "filingId");
+  try {
+    const ws = await workspacePathForFiling(linkedUserId, filingId);
+    if (!ws) {
+      sendNotFound(res, "Filing not found");
+      return;
+    }
+    const { filingWorkspaceService } = await import(
+      "../../mobile/services/filingWorkspaceService"
+    );
+    const data = await filingWorkspaceService.update(linkedUserId, ws.path, {
+      id: filingId,
+      submissionProofUrl: req.body?.submissionProofUrl ?? req.body?.proofUrl,
+      submissionProofName: req.body?.submissionProofName,
+      paymentReceiptUrl: req.body?.paymentReceiptUrl,
+      paymentReceiptName: req.body?.paymentReceiptName,
+    });
+    sendResult(res, "Filing proof uploaded", data);
+  } catch (error) {
+    if (error instanceof HttpReplyError) {
+      res.status(error.statusCode).json({ success: false, message: error.message });
+      return;
+    }
+    sendServerError(res, "Failed to upload filing proof");
+  }
+}
+
+export async function confirmFilingPaymentHandler(
+  req: IRequest,
+  res: Response,
+): Promise<void> {
+  const linkedUserId = req.linkedUserId!;
+  const filingId = getParam(req.params, "filingId");
+  const rrr = String(req.body?.rrr ?? "").trim();
+  const amount = Number(req.body?.amount);
+  const date = String(req.body?.date ?? "").trim();
+  if (!rrr || !Number.isFinite(amount) || !date) {
+    sendBadRequest(res, "rrr, amount and date are required");
+    return;
+  }
+  try {
+    const ws = await workspacePathForFiling(linkedUserId, filingId);
+    if (!ws) {
+      sendNotFound(res, "Filing not found");
+      return;
+    }
+    const { filingWorkspaceService } = await import(
+      "../../mobile/services/filingWorkspaceService"
+    );
+    const data = await filingWorkspaceService.update(linkedUserId, ws.path, {
+      id: filingId,
+      rrr,
+      paymentReceiptUrl: req.body?.paymentReceiptUrl,
+    });
+    sendResult(res, "Payment confirmed", { ...data, amount, date, rrr });
+  } catch (error) {
+    if (error instanceof HttpReplyError) {
+      res.status(error.statusCode).json({ success: false, message: error.message });
+      return;
+    }
+    sendServerError(res, "Failed to confirm payment");
+  }
+}
+
+export async function markFilingCompliantHandler(
+  req: IRequest,
+  res: Response,
+): Promise<void> {
+  const linkedUserId = req.linkedUserId!;
+  const filingId = getParam(req.params, "filingId");
+  try {
+    const { filingWorkspaceService } = await import(
+      "../../mobile/services/filingWorkspaceService"
+    );
+    const data = await filingWorkspaceService.completeFiling(
+      linkedUserId,
+      filingId,
+      {
+        rrr: req.body?.rrr,
+        paymentReceiptUrl: req.body?.paymentReceiptUrl,
+        submissionProofUrl: req.body?.submissionProofUrl,
+      },
+    );
+    sendResult(res, "Filing marked compliant", data);
+  } catch (error) {
+    if (error instanceof HttpReplyError) {
+      res.status(error.statusCode).json({ success: false, message: error.message });
+      return;
+    }
+    sendServerError(res, "Failed to mark filing compliant");
   }
 }

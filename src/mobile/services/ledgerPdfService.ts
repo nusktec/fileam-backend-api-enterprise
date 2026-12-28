@@ -69,6 +69,13 @@ export async function generateLedgerReportPdf(
     }
 
     if (kind === "general-ledger") {
+      const totals = data.totals as { debit?: number; credit?: number } | undefined;
+      if (totals) {
+        doc.fontSize(10).text(
+          `Totals  Dr ${money(totals.debit ?? 0)}   Cr ${money(totals.credit ?? 0)}`,
+        );
+        doc.moveDown(0.5);
+      }
       for (const account of (data.accounts as Array<{
         code: string;
         name: string;

@@ -5,6 +5,7 @@ import { resolveClientQuery } from "../middlewares/resolveClientQuery";
 import {
   getLedger,
   getLedgerAccountEntries,
+  getLedgerPdf,
 } from "../controllers/ledgerController";
 import {
   getSyncStatus,
@@ -48,6 +49,7 @@ const withClient = [...auth, resolveClientQuery] as const;
 
 /** General Ledger */
 router.get("/ledger", ...withClient, getLedger);
+router.get("/ledger/pdf", ...withClient, getLedgerPdf);
 router.get(
   "/ledger/accounts/:code/entries",
   ...withClient,

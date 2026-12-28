@@ -13,7 +13,7 @@ const VAT_TYPES = ["Standard Rate", "Reduced Rate", "Zero Rate", "Exempt"];
 const VAT_PERIODS = ["Monthly", "Quarterly", "Annual"];
 const VAT_THRESHOLD_DEFAULT = 100000;
 const VAT_TURNOVER_THRESHOLD = VAT_TURNOVER_THRESHOLD_NGN;
-const BELOW_THRESHOLD_MESSAGE = `This business turnover in the last 12 months is below N${VAT_TURNOVER_THRESHOLD_NGN.toLocaleString("en-NG")}. VAT registration is not currently required. We will monitor the turnover and alert you if VAT registration becomes necessary in the future.`;
+const BELOW_THRESHOLD_MESSAGE = `This business turnover in the last 12 months is below ₦${VAT_TURNOVER_THRESHOLD_NGN.toLocaleString("en-NG")}. VAT registration is not currently required. We will monitor the turnover and alert you if VAT registration becomes necessary in the future.`;
 
 function decimalToNumber(d: Decimal | null | undefined): number {
   if (d == null) return 0;
@@ -239,38 +239,35 @@ export const enterpriseTaxComputationService = {
   },
 
   async getTaxComputationChart(companyId: string, linkedUserId?: string) {
-    const stats = await this.getVatFiling12MonthStats(companyId, linkedUserId);
-    if (!stats) return null;
-    const months = "months" in stats ? stats.months : [];
-    const totalTurnOver =
-      "totalIncome" in stats
-        ? (stats as { totalIncome: number }).totalIncome
-        : (months as Array<{ netCashFlow?: number; vatPayable?: number }>).reduce(
-            (s, m) => s + (m.netCashFlow ?? m.vatPayable ?? 0),
-            0,
-          );
-    const chartSet = (months as Array<{ month: number; year: number; netCashFlow?: number; vatPayable?: number }>).map(
-      (m) => ({
+    const company = await prisma.company.findUnique({ where: { id: companyId } });
+    if (!company) return null;
+    if (linkedUserId) {
+      const { last12MonthSalesExVat } = await import("./clientBooksService");
+      const pack = await last12MonthSalesExVat(linkedUserId);
+      const totalTurnOver = pack.total;
+      const chartSet = pack.months.map((m) => ({
         month: m.month,
         year: m.year,
         label: `${new Date(m.year, m.month - 1).toLocaleString("default", { month: "short" })} ${m.year}`,
-        amount: m.netCashFlow ?? m.vatPayable ?? 0,
-      }),
-    );
-    const thresholdStatus = await this.getThresholdStatus(companyId, linkedUserId);
-    const status =
-      thresholdStatus?.status === "below"
-        ? "This business is not required to charge for VAT"
-        : "VAT registration required";
-    const turnoverStatement =
-      totalTurnOver < VAT_TURNOVER_THRESHOLD
-        ? `Turnover (N${totalTurnOver.toLocaleString()}) is below N${VAT_TURNOVER_THRESHOLD.toLocaleString("en-NG")} threshold`
-        : `Turnover (N${totalTurnOver.toLocaleString()}) is above N${VAT_TURNOVER_THRESHOLD.toLocaleString("en-NG")} threshold`;
+        amount: m.sales,
+      }));
+      const status =
+        totalTurnOver < VAT_TURNOVER_THRESHOLD
+          ? "This business is not required to charge for VAT"
+          : "VAT registration required";
+      const turnoverStatement =
+        totalTurnOver < VAT_TURNOVER_THRESHOLD
+          ? `Turnover (₦${totalTurnOver.toLocaleString("en-NG")}) is below ₦${VAT_TURNOVER_THRESHOLD.toLocaleString("en-NG")} threshold`
+          : `Turnover (₦${totalTurnOver.toLocaleString("en-NG")}) is above ₦${VAT_TURNOVER_THRESHOLD.toLocaleString("en-NG")} threshold`;
+      return { totalTurnOver, chartSet, status, turnoverStatement };
+    }
+    const stats = await this.getVatFiling12MonthStats(companyId, linkedUserId);
+    if (!stats) return null;
     return {
-      totalTurnOver,
-      chartSet,
-      status,
-      turnoverStatement,
+      totalTurnOver: 0,
+      chartSet: [],
+      status: "This business is not required to charge for VAT",
+      turnoverStatement: `Turnover (₦0) is below ₦${VAT_TURNOVER_THRESHOLD.toLocaleString("en-NG")} threshold`,
     };
   },
 
@@ -398,7 +395,9 @@ export const enterpriseTaxComputationService = {
     if (linkedUserId) {
       const now = new Date();
       const { getClientFinancialSummary } = await import("./clientDataHelper");
+      const { resolveClientTaxProfile, mobilePitFigures } = await import("./clientTaxProfile");
       const summary = await getClientFinancialSummary(linkedUserId);
+      const profile = await resolveClientTaxProfile(linkedUserId);
       result.totalIncome = summary.totalIncome;
       result.totalExpenses = summary.totalExpenses;
       result.netProfit = summary.netProfit;
@@ -420,7 +419,7 @@ export const enterpriseTaxComputationService = {
         };
       }
 
-      if (taxConfig?.paye ?? false) {
+      if (profile.applicableTaxes.paye) {
         const { employeesService } = await import("../../mobile/services/employeesService");
         const obligations = await employeesService.getObligations(linkedUserId);
         result.paye = {
@@ -440,28 +439,31 @@ export const enterpriseTaxComputationService = {
         };
       }
 
-      if (taxConfig?.cit ?? true) {
+      if (profile.citApplicable) {
         const taxableProfit = Math.max(0, summary.netProfit);
-        const storedRate = await storedClientCitRate({
-          clientUserId: linkedUserId,
-        });
-        const citRate = storedRate ?? comp.cit.citRate;
+        const citRate = profile.citRate;
         result.cit = {
           enabled: true,
           taxableProfit,
           citRate,
-          citPayable: (taxableProfit * 12 * citRate) / PERCENT,
+          citPayable: (taxableProfit * citRate) / PERCENT,
+        };
+      } else {
+        result.cit = {
+          enabled: false,
+          taxableProfit: 0,
+          citRate: 0,
+          citPayable: 0,
         };
       }
 
-      if (taxConfig?.pit ?? false) {
-        const chargeableAnnual = Math.max(0, summary.netProfit * 12);
-        const pit = estimateAnnualPersonalIncomeTaxNg(chargeableAnnual);
+      if (profile.pitApplicable) {
+        const pit = await mobilePitFigures(linkedUserId, now.getFullYear());
         result.pit = {
           enabled: true,
-          chargeableIncomeProxyAnnual: chargeableAnnual,
-          pitPayableAnnual: pit.estimatedAnnualPitNgn,
-          methodology: pit.methodology,
+          chargeableIncomeProxyAnnual: pit.chargeableIncome,
+          pitPayableAnnual: pit.remainingPayable,
+          methodology: "Mobile PIT filing calculation",
         };
       }
 
@@ -657,30 +659,26 @@ export const enterpriseTaxComputationService = {
     const m = month ?? now.getMonth() + 1;
 
     if (linkedUserId) {
-      const { taxComputationService } = await import("../../mobile/services/taxComputationService");
       const { getClientFinancialSummary } = await import("./clientDataHelper");
-      const comp = await taxComputationService.getForPeriod(linkedUserId, y, m);
-      const summary = await getClientFinancialSummary(linkedUserId);
+      const { resolveClientTaxProfile } = await import("./clientTaxProfile");
+      const summary = await getClientFinancialSummary(linkedUserId, y);
+      const profile = await resolveClientTaxProfile(linkedUserId);
       const taxableProfit = Math.max(0, summary.netProfit);
-      const storedRate = await storedClientCitRate({
-        clientUserId: linkedUserId,
-      });
-      const citRate = storedRate ?? comp.cit.citRate;
-      const estimatedAnnualCit =
-        storedRate == null
-          ? comp.cit.estimatedAnnualCit
-          : comp.cit.citRate > 0
-            ? comp.cit.estimatedAnnualCit * (storedRate / comp.cit.citRate)
-            : Math.max(0, comp.cit.annualizedProfit) * (storedRate / PERCENT);
+      const citRate = profile.citRate;
+      const estimatedAnnualCit = profile.citApplicable
+        ? (taxableProfit * citRate) / PERCENT
+        : 0;
       return {
-        period: comp.period,
-        monthlyProfit: comp.cit.monthlyProfit,
-        annualizedProfit: comp.cit.annualizedProfit,
+        period: { year: y, month: m, label: `${new Date(y, m - 1).toLocaleString("default", { month: "long" })} ${y}` },
+        monthlyProfit: summary.netProfit,
+        annualizedProfit: summary.netProfit,
         taxableProfit,
         citRate,
         estimatedAnnualCit,
-        citThreshold: comp.cit.citThreshold,
-        percentOfThreshold: comp.cit.percentOfThreshold,
+        citPayable: estimatedAnnualCit,
+        classification: profile.citClassification,
+        citThreshold: 100_000_000,
+        percentOfThreshold: 0,
       };
     }
 
@@ -714,15 +712,32 @@ export const enterpriseTaxComputationService = {
     const m = month ?? now.getMonth() + 1;
 
     if (linkedUserId) {
-      const { taxComputationService } = await import("../../mobile/services/taxComputationService");
-      const comp = await taxComputationService.getForPeriod(linkedUserId, y, m);
+      const { mobilePitFigures, resolveClientTaxProfile } = await import("./clientTaxProfile");
+      const profile = await resolveClientTaxProfile(linkedUserId);
+      const pit = await mobilePitFigures(linkedUserId, y);
+      if (!profile.pitApplicable) {
+        return {
+          period: { year: y, month: m, label: String(y) },
+          year: y,
+          grossIncome: 0,
+          capitalAllowance: 0,
+          totalReliefs: 0,
+          chargeableIncome: 0,
+          bands: [],
+          pitLiability: 0,
+          payeCredits: 0,
+          whtCredits: 0,
+          remainingPayable: 0,
+          estimatedAnnualPit: 0,
+          applicable: false,
+        };
+      }
       return {
-        period: comp.period,
-        monthlyProfit: comp.pit.monthlyProfit,
-        annualizedProfit: comp.pit.annualizedProfit,
-        chargeableIncomeProxyAnnual: comp.pit.chargeableIncomeProxyAnnual,
-        estimatedAnnualPit: comp.pit.estimatedAnnualPit,
-        methodology: comp.pit.methodology,
+        period: { year: y, month: m, label: String(y) },
+        ...pit,
+        estimatedAnnualPit: pit.pitLiability,
+        remainingPayable: pit.remainingPayable,
+        applicable: true,
       };
     }
 

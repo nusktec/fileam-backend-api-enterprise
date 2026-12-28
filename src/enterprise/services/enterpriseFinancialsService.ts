@@ -103,8 +103,8 @@ export function resolvePlDateRange(opts: ProfitAndLossQueryOpts): {
   }
 
   if (opts.year != null && opts.month != null) {
-    const start = new Date(opts.year, opts.month - 1, 1);
-    const end = new Date(opts.year, opts.month, 0, 23, 59, 59, 999);
+    const start = new Date(Date.UTC(opts.year, opts.month - 1, 1));
+    const end = new Date(Date.UTC(opts.year, opts.month, 0, 23, 59, 59, 999));
     return {
       start,
       end,
@@ -115,8 +115,8 @@ export function resolvePlDateRange(opts: ProfitAndLossQueryOpts): {
 
   if (opts.year != null) {
     return {
-      start: new Date(opts.year, 0, 1),
-      end: new Date(opts.year, 11, 31, 23, 59, 59, 999),
+      start: new Date(Date.UTC(opts.year, 0, 1)),
+      end: new Date(Date.UTC(opts.year, 11, 31, 23, 59, 59, 999)),
       presetLabel: `year:${opts.year}`,
     };
   }
@@ -425,6 +425,7 @@ export const enterpriseFinancialsService = {
       type?: "income" | "expense";
       stage?: "imported" | "reviewed" | "adjusted" | "finalized";
       sortByField?: "date" | "amount" | "counterparty";
+      review?: string;
     },
     linkedUserId?: string,
   ) {
@@ -440,6 +441,7 @@ export const enterpriseFinancialsService = {
         q: opts?.q,
         type: opts?.type,
         stage: opts?.stage,
+        review: opts?.review,
       });
     }
     const company = await prisma.company.findUnique({
@@ -571,10 +573,25 @@ export const enterpriseFinancialsService = {
           month: periodMonth,
           rangeStart: pl.range.start,
           rangeEnd: pl.range.end,
+          from: start.toISOString().slice(0, 10),
+          to: end.toISOString().slice(0, 10),
+          label: periodMonth
+            ? `${start.toLocaleString("en-GB", { month: "long", timeZone: "UTC" })} ${periodYear}`
+            : String(periodYear),
         },
         revenue: pl.revenueTotal,
         expenses: pl.expenseTotal,
         netProfit: pl.netProfit,
+        costOfSales: pl.costOfSales ?? 0,
+        grossProfit: pl.grossProfit ?? pl.revenueTotal,
+        payroll: pl.payroll ?? 0,
+        depreciation: pl.depreciation ?? 0,
+        ebitda: pl.ebitda ?? pl.netProfit,
+        otherIncome: pl.otherIncome ?? 0,
+        profitBeforeTax: pl.profitBeforeTax ?? pl.netProfit,
+        incomeTax: pl.incomeTax ?? { type: "PIT", amount: 0 },
+        profitAfterTax: pl.profitAfterTax ?? pl.netProfit,
+        vatExcluded: true,
         profitMarginPercent: pl.profitMarginPercent,
         revenueByCategory: pl.revenueByCategory,
         expensesByCategory: pl.expensesByCategory,
@@ -826,6 +843,18 @@ export const enterpriseFinancialsService = {
         currency: data.currency,
         fileUrl: data.fileUrl ?? null,
         processingStatus: "pending",
+        vendor: data.vendor ?? null,
+        vendorTin: data.vendorTin ?? null,
+        invoiceNumber: data.invoiceNumber ?? null,
+        vatCalculated:
+          data.vatAmount != null ? new Decimal(data.vatAmount) : null,
+        subTotalExclVat:
+          data.subTotalExclVat != null
+            ? new Decimal(data.subTotalExclVat)
+            : data.vatAmount != null
+              ? new Decimal(Math.max(0, data.amount - data.vatAmount))
+              : null,
+        totalWithVat: new Decimal(data.amount),
       },
     });
     const linkInvoiceId = data.invoiceId;
@@ -933,6 +962,18 @@ export const enterpriseFinancialsService = {
       where: { id: documentId, companyId },
     });
     if (!doc) return null;
+    const amount = decimalToNumber(doc.amount);
+    const storedVat = doc.vatCalculated ? decimalToNumber(doc.vatCalculated) : 0;
+    const storedSub = doc.subTotalExclVat ? decimalToNumber(doc.subTotalExclVat) : 0;
+    const vatAmount =
+      storedVat > 0
+        ? storedVat
+        : storedSub > 0
+          ? Math.max(0, amount - storedSub)
+          : Math.round((amount - amount / (1 + VAT_RATE_PERCENT / 100)) * 100) / 100;
+    const subtotalExclVat =
+      storedSub > 0 ? storedSub : Math.max(0, amount - vatAmount);
+    const type = (doc.documentType ?? "").toLowerCase();
     return {
       metrics: {
         uploadSource: "Manual",
@@ -944,11 +985,15 @@ export const enterpriseFinancialsService = {
         invoiceNumber: doc.invoiceNumber ?? "N/A",
         invoiceDate: doc.documentDate,
         vendorName: doc.vendor ?? "Unknown",
-        vendorTin: null,
-        subtotalExclVat: doc.subTotalExclVat ? decimalToNumber(doc.subTotalExclVat) : decimalToNumber(doc.amount),
-        vatAmount: doc.vatCalculated ? decimalToNumber(doc.vatCalculated) : 0,
+        vendorTin: doc.vendorTin ?? null,
+        subtotalExclVat,
+        vatAmount,
         vatRate: `${VAT_RATE_PERCENT}%`,
       },
+      direction:
+        type.includes("sale") || type.includes("invoice") || type.includes("income")
+          ? "income"
+          : "expense",
       impactSummary: {
         eligibleAmount: decimalToNumber(doc.amount),
         totalExpense: decimalToNumber(doc.amount),
@@ -1069,28 +1114,45 @@ export const enterpriseFinancialsService = {
     const financialDocToInvoiceId = new Map(
       invoiceLinks.map((r) => [r.financialDocumentId!, r.id]),
     );
+    const allForCounts = await prisma.enterpriseFinancialDocument.findMany({
+      where: { companyId },
+      select: { documentStatus: true, processingStatus: true },
+    });
+    const statusCounts: Record<string, number> = {};
+    for (const d of allForCounts) {
+      const status = (d.documentStatus ?? d.processingStatus ?? "pending").toLowerCase();
+      statusCounts[status] = (statusCounts[status] ?? 0) + 1;
+    }
+    const { toSignedFileUrl } = await import("../../utils/signedFileUrl");
     return {
-      data: list.map((d) => ({
-        id: d.id,
-        documentId: d.id,
-        documentType: d.documentType,
-        description: d.description,
-        documentDate: d.documentDate,
-        amount: decimalToNumber(d.amount),
-        currency: d.currency,
-        vendor: d.vendor ?? null,
-        invoiceNumber: d.invoiceNumber ?? null,
-        format: d.format ?? null,
-        confidence: d.confidence ?? null,
-        documentStatus: d.documentStatus ?? d.processingStatus,
-        subTotalExclVat: d.subTotalExclVat ? decimalToNumber(d.subTotalExclVat) : null,
-        totalWithVat: d.totalWithVat ? decimalToNumber(d.totalWithVat) : null,
-        vatCalculated: d.vatCalculated ? decimalToNumber(d.vatCalculated) : null,
-        invoiceId: financialDocToInvoiceId.get(d.id) ?? null,
-      })),
+      data: await Promise.all(
+        list.map(async (d) => ({
+          id: d.id,
+          documentId: d.id,
+          documentType: d.documentType,
+          description: d.description,
+          documentDate: d.documentDate,
+          amount: decimalToNumber(d.amount),
+          currency: d.currency,
+          vendor: d.vendor ?? null,
+          vendorTin: d.vendorTin ?? null,
+          tin: d.vendorTin ?? null,
+          invoiceNumber: d.invoiceNumber ?? null,
+          vatAmount: d.vatCalculated ? decimalToNumber(d.vatCalculated) : null,
+          format: d.format ?? null,
+          confidence: d.confidence ?? null,
+          documentStatus: d.documentStatus ?? d.processingStatus,
+          subTotalExclVat: d.subTotalExclVat ? decimalToNumber(d.subTotalExclVat) : null,
+          totalWithVat: d.totalWithVat ? decimalToNumber(d.totalWithVat) : null,
+          vatCalculated: d.vatCalculated ? decimalToNumber(d.vatCalculated) : null,
+          invoiceId: financialDocToInvoiceId.get(d.id) ?? null,
+          fileUrl: await toSignedFileUrl(d.fileUrl),
+        })),
+      ),
       total,
       page,
       limit,
+      statusCounts,
     };
   },
 
@@ -1110,13 +1172,16 @@ export const enterpriseFinancialsService = {
       documentDate: doc.documentDate,
       amount: decimalToNumber(doc.amount),
       currency: doc.currency,
-      fileUrl: doc.fileUrl,
+      fileUrl: await (await import("../../utils/signedFileUrl")).toSignedFileUrl(doc.fileUrl),
       processingStatus: doc.processingStatus,
       vendor: doc.vendor ?? null,
+      vendorTin: doc.vendorTin ?? null,
+      tin: doc.vendorTin ?? null,
       invoiceNumber: doc.invoiceNumber ?? null,
+      vatAmount: doc.vatCalculated ? decimalToNumber(doc.vatCalculated) : null,
       format: doc.format ?? null,
       confidence: doc.confidence ?? null,
-      documentStatus: doc.documentStatus ?? null,
+      documentStatus: doc.documentStatus ?? doc.processingStatus,
       subTotalExclVat: doc.subTotalExclVat ? decimalToNumber(doc.subTotalExclVat) : null,
       totalWithVat: doc.totalWithVat ? decimalToNumber(doc.totalWithVat) : null,
       vatCalculated: doc.vatCalculated ? decimalToNumber(doc.vatCalculated) : null,

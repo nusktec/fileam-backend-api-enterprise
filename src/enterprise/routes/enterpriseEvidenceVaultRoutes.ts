@@ -21,6 +21,7 @@ import {
   signDocument,
   getInvoiceExtractionPreview,
   convertToInvoice,
+  linkEvidenceDocument,
 } from "../controllers/enterpriseEvidenceVaultController";
 import { enterpriseValidations } from "../../middlewares/validations/enterpriseValidation";
 import { withPagination } from "../../middlewares/paginationMiddleware";
@@ -110,6 +111,11 @@ router.post(
   enterpriseValidations.validateDocumentIdParam,
   enterpriseValidations.validateConvertToInvoice,
   convertToInvoice,
+);
+router.post(
+  "/documents/:documentId/link",
+  enterpriseValidations.validateDocumentIdParam,
+  linkEvidenceDocument,
 );
 
 export default router;

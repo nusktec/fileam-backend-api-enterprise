@@ -127,6 +127,18 @@ export const taxComputationService = {
       onboarding?.taxPersona,
       onboarding?.solopreneurRegistration,
     );
+    const { resolveClientTaxProfile } = await import(
+      "../../enterprise/services/clientTaxProfile"
+    );
+    const profile = await resolveClientTaxProfile(userId);
+    taxPersonaGuidance.applicableTaxes = { ...profile.applicableTaxes };
+    taxPersonaGuidance.taxes = taxPersonaGuidance.taxes.map((t) => {
+      const code = t.code as keyof typeof profile.applicableTaxes;
+      if (code in profile.applicableTaxes) {
+        return { ...t, applicable: Boolean(profile.applicableTaxes[code]) };
+      }
+      return t;
+    });
     const employmentGrossSalaryMonthly =
       onboarding?.employmentGrossSalaryMonthly != null
         ? decimalToNumber(onboarding.employmentGrossSalaryMonthly)

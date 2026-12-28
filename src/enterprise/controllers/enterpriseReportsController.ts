@@ -20,6 +20,7 @@ import {
   getReportDownload,
   exportAllReportsPdf,
 } from "../services/enterpriseReportsService";
+import { resolveReportPeriod } from "../services/reportPeriod";
 
 export async function getTaxesSummaryHandler(
   req: IRequest,
@@ -27,7 +28,8 @@ export async function getTaxesSummaryHandler(
 ): Promise<void> {
   const linkedUserId = req.linkedUserId!;
   try {
-    const data = await getTaxesSummary(linkedUserId);
+    const range = resolveReportPeriod(req.query as Record<string, unknown>);
+    const data = await getTaxesSummary(linkedUserId, range);
     sendResult(res, "Taxes summary", data);
   } catch {
     sendServerError(res, "Failed to get taxes summary");
@@ -40,7 +42,8 @@ export async function getVatPaymentReportHandler(
 ): Promise<void> {
   const linkedUserId = req.linkedUserId!;
   try {
-    const data = await getVatPaymentReport(linkedUserId);
+    const range = resolveReportPeriod(req.query as Record<string, unknown>);
+    const data = await getVatPaymentReport(linkedUserId, range);
     sendResult(res, "VAT payment report", data);
   } catch {
     sendServerError(res, "Failed to get VAT payment report");
@@ -53,7 +56,8 @@ export async function getCitComputationReportHandler(
 ): Promise<void> {
   const linkedUserId = req.linkedUserId!;
   try {
-    const data = await getCitComputationReport(linkedUserId);
+    const range = resolveReportPeriod(req.query as Record<string, unknown>);
+    const data = await getCitComputationReport(linkedUserId, range);
     sendResult(res, "CIT computation report", data);
   } catch {
     sendServerError(res, "Failed to get CIT computation report");
@@ -66,7 +70,8 @@ export async function getWhtReportHandler(
 ): Promise<void> {
   const linkedUserId = req.linkedUserId!;
   try {
-    const data = await getWhtReport(linkedUserId);
+    const range = resolveReportPeriod(req.query as Record<string, unknown>);
+    const data = await getWhtReport(linkedUserId, range);
     sendResult(res, "WHT report", data);
   } catch {
     sendServerError(res, "Failed to get WHT report");
@@ -79,7 +84,8 @@ export async function getTaxWithholdingReportHandler(
 ): Promise<void> {
   const linkedUserId = req.linkedUserId!;
   try {
-    const data = await getTaxWithholdingReport(linkedUserId);
+    const range = resolveReportPeriod(req.query as Record<string, unknown>);
+    const data = await getTaxWithholdingReport(linkedUserId, range);
     sendResult(res, "Tax withholding report", data);
   } catch {
     sendServerError(res, "Failed to get tax withholding report");
@@ -92,7 +98,8 @@ export async function getPayeComputationReportHandler(
 ): Promise<void> {
   const linkedUserId = req.linkedUserId!;
   try {
-    const data = await getPayeComputationReport(linkedUserId);
+    const range = resolveReportPeriod(req.query as Record<string, unknown>);
+    const data = await getPayeComputationReport(linkedUserId, range);
     sendResult(res, "PAYE computation report", data);
   } catch {
     sendServerError(res, "Failed to get PAYE computation report");

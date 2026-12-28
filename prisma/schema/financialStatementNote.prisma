@@ -1,0 +1,15 @@
+model FinancialStatementNote {
+  id           String   @id @default(uuid())
+  clientUserId String   @map("client_user_id")
+  section      String
+  lineItem     String   @map("line_item")
+  amount       Decimal  @db.Decimal(14, 2)
+  dateFrom     DateTime @map("date_from") @db.Date
+  dateTo       DateTime @map("date_to") @db.Date
+  text         String
+  createdBy    String   @map("created_by")
+  createdAt    DateTime @default(now()) @map("created_at")
+
+  @@index([clientUserId, dateFrom, dateTo])
+  @@map("financial_statement_notes")
+}

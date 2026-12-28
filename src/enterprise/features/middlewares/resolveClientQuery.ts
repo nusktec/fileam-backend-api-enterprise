@@ -1,7 +1,7 @@
 import { NextFunction, Response } from "express";
 import { IRequest } from "../../../interfaces/CustomRequest";
 import { canAccessClient } from "../../services/enterpriseManagedEntitiesService";
-import { sendBadRequest, sendNotFound } from "../../utils/controllerHelpers";
+import { sendBadRequest, sendForbidden, sendNotFound } from "../../utils/controllerHelpers";
 
 /** Resolve `clientId` query/body to company + linked user for feature endpoints. */
 export async function resolveClientQuery(
@@ -19,7 +19,7 @@ export async function resolveClientQuery(
 
   const consultantUserId = req.user?.id;
   if (!consultantUserId) {
-    sendNotFound(res, "Client not found or access denied.");
+    sendForbidden(res, "Client is not connected to this consultant.");
     return;
   }
 
@@ -29,7 +29,7 @@ export async function resolveClientQuery(
       clientId,
     );
     if (!allowed || !linkedUserId) {
-      sendNotFound(res, "Client not found or access denied.");
+      sendForbidden(res, "Client is not connected to this consultant.");
       return;
     }
     req.clientId = clientId;
@@ -37,6 +37,6 @@ export async function resolveClientQuery(
     req.companyId = companyId;
     next();
   } catch {
-    sendNotFound(res, "Client not found or access denied.");
+    sendForbidden(res, "Client is not connected to this consultant.");
   }
 }

@@ -98,7 +98,12 @@ export async function listDocuments(
 ): Promise<void> {
   const companyId = req.companyId!;
   const search = req.query.search as string | undefined;
-  const category = req.query.category as string | undefined;
+  const categoryRaw = req.query.category
+    ? String(req.query.category).trim()
+    : undefined;
+  const category = categoryRaw
+    ? CLIENT_EVIDENCE_CATEGORY_ALIASES[categoryRaw.toLowerCase()] ?? categoryRaw
+    : undefined;
   const startDate = req.query.startDate as string | undefined;
   const endDate = req.query.endDate as string | undefined;
   const status = req.query.status as string | undefined;
@@ -134,7 +139,14 @@ export async function listDocuments(
       result.page,
       result.limit,
     );
-  } catch {
+  } catch (error) {
+    if (error instanceof Error && "statusCode" in error) {
+      const status = Number((error as { statusCode: number }).statusCode);
+      if (status === 400) {
+        res.status(400).json({ success: false, message: error.message, data: null });
+        return;
+      }
+    }
     sendServerError(res, "Failed to list documents");
   }
 }
@@ -146,6 +158,7 @@ export async function getDocument(req: IRequest, res: Response): Promise<void> {
     const doc = await enterpriseEvidenceVaultService.getDocument(
       companyId,
       documentId,
+      req.linkedUserId,
     );
     if (!doc) {
       sendNotFound(res, "Document not found");
@@ -254,14 +267,19 @@ export async function getDocumentDownload(
     const doc = await enterpriseEvidenceVaultService.getDocument(
       companyId,
       documentId,
+      req.linkedUserId,
     );
     if (!doc) {
       sendNotFound(res, "Document not found");
       return;
     }
+    const { toSignedFileUrl } = await import("../../utils/signedFileUrl");
     sendResult(res, "Download URL", {
-      downloadUrl: doc.fileUrl ?? null,
-      documentName: doc.documentName,
+      downloadUrl: await toSignedFileUrl(
+        ("fileUrl" in doc ? doc.fileUrl : null) ?? null,
+      ),
+      documentName:
+        "documentName" in doc ? doc.documentName : "Document",
     });
   } catch {
     sendServerError(res, "Failed to get download");
@@ -333,14 +351,16 @@ export async function getDocumentOriginal(
     const doc = await enterpriseEvidenceVaultService.getDocument(
       companyId,
       documentId,
+      req.linkedUserId,
     );
     if (!doc) {
       sendNotFound(res, "Document not found");
       return;
     }
+    const { toSignedFileUrl } = await import("../../utils/signedFileUrl");
     sendResult(res, "Original document URL", {
-      url: doc.fileUrl ?? null,
-      documentName: doc.documentName,
+      url: await toSignedFileUrl(("fileUrl" in doc ? doc.fileUrl : null) ?? null),
+      documentName: "documentName" in doc ? doc.documentName : "Document",
     });
   } catch {
     sendServerError(res, "Failed to get original document");
@@ -521,9 +541,15 @@ export async function convertToInvoice(
 
 /** Doc category keys mapped to the vault's category labels; other values pass through unchanged. */
 const CLIENT_EVIDENCE_CATEGORY_ALIASES: Record<string, string> = {
-  invoice: "Invoices",
-  receipt: "Receipts",
-  contract: "Contracts",
+  invoice: "Sales-Transactions",
+  invoices: "Sales-Transactions",
+  receipt: "Expense-Transactions",
+  receipts: "Expense-Transactions",
+  contract: "Tax-Filings",
+  vatschedules: "Tax-Filings",
+  vat_schedules: "Tax-Filings",
+  whtcerts: "Tax-Filings",
+  wht_notes: "Tax-Filings",
 };
 
 /**
@@ -571,7 +597,99 @@ export async function listClientEvidence(
       result.page,
       result.limit,
     );
-  } catch {
+  } catch (error) {
+    if (error instanceof Error && "statusCode" in error) {
+      const status = Number((error as { statusCode: number }).statusCode);
+      if (status === 400) {
+        res.status(400).json({ success: false, message: error.message, data: null });
+        return;
+      }
+    }
     sendServerError(res, "Failed to list evidence");
+  }
+}
+
+export async function getClientEvidenceById(
+  req: IRequest,
+  res: Response,
+): Promise<void> {
+  const linkedUserId = req.linkedUserId;
+  const id = getParam(req.params, "id");
+  if (!linkedUserId) {
+    sendNotFound(res, "Evidence not found");
+    return;
+  }
+  try {
+    const { evidenceVaultService } = await import(
+      "../../mobile/services/evidenceVaultService"
+    );
+    const doc = await evidenceVaultService.getDocumentById(linkedUserId, id);
+    if (!doc) {
+      sendNotFound(res, "Evidence not found");
+      return;
+    }
+    const { toSignedFileUrl } = await import("../../utils/signedFileUrl");
+    sendResult(res, "Evidence", {
+      id: doc.id,
+      documentName: doc.name,
+      category: doc.category,
+      dateUploaded: doc.date,
+      status: "Recorded",
+      fileUrl: await toSignedFileUrl(doc.documentUrl),
+      fileSize: doc.fileSizeKb != null ? doc.fileSizeKb * 1024 : null,
+      mimeType: null,
+      linkedRecord: doc.linkedRecord,
+    });
+  } catch {
+    sendServerError(res, "Failed to get evidence");
+  }
+}
+
+export async function linkEvidenceDocument(
+  req: IRequest,
+  res: Response,
+): Promise<void> {
+  const linkedUserId = req.linkedUserId;
+  const documentId = getParam(req.params, "documentId");
+  const recordType = String(req.body?.recordType ?? "").trim();
+  const recordId = String(req.body?.recordId ?? "").trim();
+  if (!linkedUserId) {
+    sendNotFound(res, "Document not found");
+    return;
+  }
+  if (!recordType || !recordId) {
+    res.status(400).json({
+      success: false,
+      message: "recordType and recordId are required",
+      data: null,
+    });
+    return;
+  }
+  try {
+    const { prisma } = await import("../../config/database");
+    const row = await prisma.evidenceVaultDocument.findFirst({
+      where: {
+        userId: linkedUserId,
+        OR: [{ id: documentId }, { documentId }],
+      },
+    });
+    if (!row) {
+      sendNotFound(res, "Document not found");
+      return;
+    }
+    const updated = await prisma.evidenceVaultDocument.update({
+      where: { id: row.id },
+      data: {
+        linkedRecord: recordId,
+        linkedRecordDocumentId: `${recordType}:${recordId}`,
+      },
+    });
+    sendResult(res, "Document linked", {
+      id: updated.id,
+      recordType,
+      recordId,
+    });
+  } catch {
+    sendServerError(res, "Failed to link document");
   }
 }

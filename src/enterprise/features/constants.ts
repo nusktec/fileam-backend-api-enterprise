@@ -22,6 +22,11 @@ export const RECORD_TYPES = {
 export const AUDIT_EVENT_TYPES = {
   DELETED: "deleted",
   RESET: "reset",
+  ADJUSTMENT_ADDED: "adjustment_added",
+  ADJUSTMENT_REVIEWED: "adjustment_reviewed",
+  TRANSACTION_EDITED: "transaction_edited",
+  FILING_SUBMITTED: "filing_submitted",
+  TAX_CONFIG_CHANGED: "tax_config_changed",
 } as const;
 
 export const AUDIT_CATEGORIES = {
@@ -34,6 +39,12 @@ export const ACTOR_TYPES = {
   CONSULTANT: "consultant",
 } as const;
 
+/**
+ * An audit entry is high risk when any of these is true:
+ * - amount is above ₦500,000
+ * - an income record was deleted
+ * - the same transaction already has a prior delete or reset
+ */
 export const HIGH_RISK_AMOUNT = 500_000;
 
 export const HEALTH_WEIGHTS = {

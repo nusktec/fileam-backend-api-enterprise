@@ -11,15 +11,18 @@ import {
 import { featuresHealthScoreService } from "../features/services/healthScoreService";
 
 const FILING_STEPS = [
-  "Validation",
-  "Data",
-  "Computation",
-  "Adjustments",
-  "Forms",
-  "Evidence",
-  "Package",
-  "Review",
-  "Portal",
+  "Tax Computation",
+  "Review & Validation",
+  "Generate Filing Package",
+  "Generate Government Forms",
+  "Review Filing",
+  "Download & Print",
+  "Open Tax Authority Portal",
+  "Complete & Submit",
+  "Upload Proof of Submission",
+  "Pay Tax",
+  "Upload Payment Receipt",
+  "Mark as Compliant",
 ] as const;
 
 function n(value: unknown): number {
@@ -65,32 +68,28 @@ export const specBacklogService = {
       buildLedgerBalanceSheet(clientUserId, new Date(Date.UTC(y, 11, 31))),
     ]);
 
-    const revenue = round(sales.reduce((s, r) => s + n(r.totalAmount), 0));
-    const prevRevenue = round(prevSales.reduce((s, r) => s + n(r.totalAmount), 0));
-    const costOfSales = round(
-      expenses
-        .filter((e) => e.expenseType === "COGS")
-        .reduce((s, e) => s + n(e.totalAmount), 0),
-    );
-    const operatingExpenses = round(
-      expenses
-        .filter((e) => e.expenseType === "OPEX")
-        .reduce((s, e) => s + n(e.totalAmount), 0),
-    );
+    const { getClientBooksForYear } = await import("./clientBooksService");
+    const { incomeTaxForYear, resolveClientTaxProfile } = await import("./clientTaxProfile");
+    const books = await getClientBooksForYear(clientUserId, y);
+    const prevBooks = await getClientBooksForYear(clientUserId, y - 1);
+    const taxProfile = await resolveClientTaxProfile(clientUserId);
+    const incomeTax = await incomeTaxForYear(clientUserId, y);
+    const revenue = round(books.revenue);
+    const prevRevenue = round(prevBooks.revenue);
+    const costOfSales = round(books.costOfSales);
+    const operatingExpenses = round(books.operatingExpenses + books.payroll);
     const { chart: periodChart } = chartNetByCode(dAndARaw);
-    const salaries = round(chartSum(periodChart, ["6110", "6120"]));
+    const salaries = round(books.payroll || chartSum(periodChart, ["6110", "6120"]));
     const otherOperatingExpenses = Math.max(0, operatingExpenses - salaries);
     const expenseTotal = costOfSales + operatingExpenses;
     const grossProfit = revenue - costOfSales;
     const ebitda = grossProfit - operatingExpenses;
-    const depreciationAmortisation = round(chartSum(periodChart, ["6240", "6250"]));
+    const depreciationAmortisation = round(books.depreciation || chartSum(periodChart, ["6240", "6250"]));
     const ebit = ebitda - depreciationAmortisation;
     const interestExpense = round(chartSum(periodChart, ["7110"]));
-    const citRate = await clientApplicationCitRate({ clientUserId });
-    const taxExpense = round(
-      Math.max(0, ebit - interestExpense) * (citRate / PERCENT),
-    );
-    const netProfit = ebit - interestExpense - taxExpense;
+    const citRate = taxProfile.citRate;
+    const taxExpense = round(incomeTax.amount);
+    const netProfit = books.profit;
     const totalEquity = equityBalances.equity.totalEquity;
     const profitMargin = revenue > 0 ? Math.round((netProfit / revenue) * 1000) / 10 : 0;
     const grossMargin = revenue > 0 ? Math.round((grossProfit / revenue) * 1000) / 10 : 0;
@@ -296,8 +295,8 @@ export const specBacklogService = {
       where: { id: filingId, userId: clientUserId },
     });
     if (!filing) return null;
-    if (!Number.isInteger(stepId) || stepId < 1 || stepId > 9) {
-      throw new HttpReplyError(400, "stepId must be 1–9");
+    if (!Number.isInteger(stepId) || stepId < 1 || stepId > 12) {
+      throw new HttpReplyError(400, "stepId must be 1–12");
     }
     const status = body.status === "complete" ? "complete" : "in_progress";
     const row = await prisma.enterpriseFilingPreparationStep.upsert({

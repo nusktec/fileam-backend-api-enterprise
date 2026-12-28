@@ -41,6 +41,58 @@ export async function getLedger(req: IRequest, res: Response): Promise<void> {
   }
 }
 
+export async function getLedgerPdf(req: IRequest, res: Response): Promise<void> {
+  const clientUserId = req.linkedUserId!;
+  const year = Number(req.query.year);
+  const month = Number(req.query.month);
+  if (!Number.isFinite(year) || !Number.isFinite(month) || month < 1 || month > 12) {
+    sendBadRequest(res, "year and month are required (month 1–12)");
+    return;
+  }
+  try {
+    const { parseLedgerPeriodQuery } = await import("../../../utils/ledgerPeriodQuery");
+    const { ledgerReportService } = await import(
+      "../../../mobile/services/ledgerReportService"
+    );
+    const period = parseLedgerPeriodQuery({ period: "month", year, month });
+    const { repairMissingJournals, repairExpenseDebits } = await import(
+      "../../services/clientBooksService"
+    );
+    await repairMissingJournals(clientUserId).catch(() => undefined);
+    await repairExpenseDebits(clientUserId).catch(() => undefined);
+    const data = await ledgerReportService.getGeneralLedger(clientUserId, period);
+    const { generateLedgerReportPdf } = await import(
+      "../../../mobile/services/ledgerPdfService"
+    );
+    const { clientDisplayName } = await import("../services/notificationService");
+    const businessName = await clientDisplayName(clientUserId);
+    const totals = (data.accounts ?? []).reduce(
+      (acc: { debit: number; credit: number }, account: { periodDebit?: number; periodCredit?: number }) => ({
+        debit: acc.debit + Number(account.periodDebit ?? 0),
+        credit: acc.credit + Number(account.periodCredit ?? 0),
+      }),
+      { debit: 0, credit: 0 },
+    );
+    const buffer = await generateLedgerReportPdf("general-ledger", {
+      ...data,
+      businessName,
+      totals,
+    } as Record<string, unknown>);
+    res.setHeader("Content-Type", "application/pdf");
+    res.setHeader(
+      "Content-Disposition",
+      `attachment; filename="ledger-${year}-${String(month).padStart(2, "0")}.pdf"`,
+    );
+    res.status(200).send(buffer);
+  } catch (error) {
+    if (error instanceof HttpReplyError) {
+      res.status(error.statusCode).json(outJson(false, error.message, null));
+      return;
+    }
+    sendServerError(res, "Failed to generate ledger PDF");
+  }
+}
+
 const LEDGER_GROUPS = ["assets", "liabilities", "revenue", "expenses"] as const;
 
 /**

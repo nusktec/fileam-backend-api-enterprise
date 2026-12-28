@@ -1,7 +1,7 @@
 import { NextFunction, Response } from "express";
 import { IRequest } from "../../interfaces/CustomRequest";
 import { canAccessClient } from "../services/enterpriseManagedEntitiesService";
-import { sendNotFound } from "../utils/controllerHelpers";
+import { sendForbidden, sendNotFound } from "../utils/controllerHelpers";
 
 export function requireClientId(
   req: IRequest,
@@ -19,7 +19,7 @@ export function requireClientId(
   canAccessClient(consultantUserId, clientId)
     .then(({ allowed, companyId, linkedUserId }) => {
       if (!allowed) {
-        sendNotFound(res, "Client not found or access denied.");
+        sendForbidden(res, "Client is not connected to this consultant.");
         return;
       }
       if (!companyId) {
@@ -32,6 +32,6 @@ export function requireClientId(
       next();
     })
     .catch(() => {
-      sendNotFound(res, "Client not found or access denied.");
+      sendForbidden(res, "Client is not connected to this consultant.");
     });
 }

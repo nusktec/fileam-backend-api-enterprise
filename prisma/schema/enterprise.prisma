@@ -99,6 +99,7 @@ model EnterpriseFinancialDocument {
   fileUrl          String?   @map("file_url")
   processingStatus String    @default("pending") @map("processing_status")
   vendor           String?   @map("vendor")
+  vendorTin        String?   @map("vendor_tin")
   invoiceNumber    String?   @map("invoice_number")
   format           String?   @map("format")
   confidence       Int?      @map("confidence")

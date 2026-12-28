@@ -385,6 +385,11 @@ const validateUploadFinancialDocument = [
     .optional()
     .isUUID()
     .withMessage("invoiceId must be a valid UUID when provided"),
+  check("vendor").optional().trim().isString(),
+  check("vendorTin").optional().trim().isString(),
+  check("invoiceNumber").optional().trim().isString(),
+  check("vatAmount").optional().isFloat(),
+  check("subTotalExclVat").optional().isFloat(),
   handleValidation,
 ];
 

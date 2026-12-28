@@ -29,7 +29,7 @@ export const featuresHealthScoreService = {
           undoAt: null,
           saleDate: { gte: start, lte: end },
         },
-        select: { totalAmount: true, saleDate: true, evidenceVaultId: true },
+        select: { amount: true, saleDate: true, evidenceVaultId: true },
       }),
       prisma.expense.findMany({
         where: {
@@ -37,7 +37,7 @@ export const featuresHealthScoreService = {
           undoAt: null,
           expenseDate: { gte: start, lte: end },
         },
-        select: { totalAmount: true, receiptUrl: true },
+        select: { amount: true, receiptUrl: true },
       }),
       prisma.sale.aggregate({
         where: {
@@ -45,7 +45,7 @@ export const featuresHealthScoreService = {
           undoAt: null,
           saleDate: { gte: priorStart, lte: priorEnd },
         },
-        _sum: { totalAmount: true },
+        _sum: { amount: true },
       }),
       prisma.taxPayable.count({
         where: {
@@ -58,24 +58,53 @@ export const featuresHealthScoreService = {
       }).catch(() => 0),
     ]);
 
-    const revenue = sales.reduce((s, r) => s + decimalToNumber(r.totalAmount), 0);
-    const expenseTotal = expenses.reduce(
-      (s, r) => s + decimalToNumber(r.totalAmount),
-      0,
-    );
-    const net = revenue - expenseTotal;
+    if (sales.length === 0 && expenses.length === 0) {
+      return {
+        overallScore: null,
+        score: null,
+        trend: null,
+        revenueGrowthPct: null,
+        priorYearRevenue: 0,
+        category: null,
+        computedAt: new Date().toISOString(),
+        components: [],
+        legacyComponents: [],
+        recommendedActions: [],
+        calculationNarrative: "No records for this year.",
+      };
+    }
+
+    const { getClientBooksForYear } = await import("../../services/clientBooksService");
+    const books = await getClientBooksForYear(clientUserId, y);
+    const revenue = books.revenue;
+    const expenseTotal = books.expenses;
+    const net = books.profit;
     const netProfitMargin = revenue > 0 ? (net / revenue) * 100 : 0;
     const grossMargin = netProfitMargin;
     const operatingMargin = netProfitMargin;
 
     const profitabilityScore = clampScore(40 + netProfitMargin * 2);
+    const { buildLedgerBalanceSheet } = await import("../../services/ledgerBalanceSheet");
+    const bs = await buildLedgerBalanceSheet(clientUserId, end);
+    const cashPosition = (bs.assets.current ?? []).reduce(
+      (s: number, line: { code?: string; amount?: number }) => {
+        const code = String(line.code ?? "");
+        if (code === "1010" || code === "1020" || code.startsWith("10")) {
+          return s + Number(line.amount ?? 0);
+        }
+        return s;
+      },
+      0,
+    );
     const cashFlowScore = clampScore(
-      net >= 0 ? 70 + Math.min(30, net / Math.max(revenue, 1) * 100) : 40 + netProfitMargin,
+      cashPosition >= 0
+        ? Math.min(100, 50 + cashPosition / Math.max(Math.abs(expenseTotal), 1) * 10)
+        : Math.max(0, 40 + cashPosition / Math.max(Math.abs(expenseTotal), 1) * 10),
     );
 
     const monthlyRevenue = new Array(12).fill(0) as number[];
     for (const s of sales) {
-      monthlyRevenue[s.saleDate.getUTCMonth()] += decimalToNumber(s.totalAmount);
+      monthlyRevenue[s.saleDate.getUTCMonth()] += decimalToNumber(s.amount);
     }
     const activeMonths = monthlyRevenue.filter((v) => v > 0);
     const avg =
@@ -131,8 +160,9 @@ export const featuresHealthScoreService = {
         score: cashFlowScore,
         weight: HEALTH_WEIGHTS.cashFlow,
         status: componentStatus(cashFlowScore),
-        riskFactor: net < 0 ? "Negative net cash movement" : "None",
+        riskFactor: cashPosition < 0 ? "Negative cash position" : "None",
         details: {
+          cashPosition: Math.round(cashPosition),
           operatingCashFlow: Math.round(net),
           freeCashFlow: Math.round(net * 0.75),
         },
@@ -199,7 +229,7 @@ export const featuresHealthScoreService = {
         ? clampScore((evidencedCount / recordCount) * PERCENT)
         : null;
 
-    const priorRevenue = decimalToNumber(priorSales._sum.totalAmount);
+    const priorRevenue = decimalToNumber(priorSales._sum.amount);
     const revenueGrowthPct =
       priorRevenue > 0 ? ((revenue - priorRevenue) / priorRevenue) * PERCENT : null;
     const revenueGrowthScore =
@@ -226,9 +256,19 @@ export const featuresHealthScoreService = {
         c.score == null || effectiveWeight == null
           ? null
           : Math.round(c.score * effectiveWeight * 10) / 10;
+      const legacy = components.find((row) =>
+        row.label.toLowerCase().includes(c.name.split(" ")[0]!.toLowerCase()),
+      );
       return {
         name: c.name,
         score: c.score,
+        details: legacy?.details ?? {
+          cashPosition: Math.round(cashPosition),
+          netProfit: Math.round(net),
+        },
+        riskFactor:
+          legacy?.riskFactor ??
+          (c.score != null && c.score < 60 ? `${c.name} is weak` : "None"),
         weight: c.weight,
         effectiveWeight:
           effectiveWeight == null ? null : Number(effectiveWeight.toFixed(4)),
@@ -257,14 +297,15 @@ export const featuresHealthScoreService = {
       (a, b) => (a.score ?? 0) - (b.score ?? 0),
     )[0];
 
+    const unified = score ?? overallScore;
     return {
-      overallScore,
-      score,
+      overallScore: unified,
+      score: unified,
       trend: net >= 0 ? "improving" : "declining",
       revenueGrowthPct:
         revenueGrowthPct == null ? null : Number(revenueGrowthPct.toFixed(1)),
       priorYearRevenue: Math.round(priorRevenue),
-      category: healthCategory(overallScore),
+      category: unified == null ? null : healthCategory(unified),
       computedAt: new Date().toISOString(),
       components: pageComponents,
       legacyComponents: components,

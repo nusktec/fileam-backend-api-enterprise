@@ -24,7 +24,8 @@ export async function getProfitabilityOverview(
     return;
   }
   try {
-    const year = req.query.year ? Number(req.query.year) : undefined;
+    const yearRaw = req.query.year ?? req.query.periodYear;
+    const year = yearRaw ? Number(yearRaw) : undefined;
     const data = await specBacklogService.profitabilityOverview(userId, year);
     sendResult(res, "Profitability overview", data);
   } catch {

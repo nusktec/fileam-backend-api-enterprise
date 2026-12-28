@@ -111,6 +111,7 @@ export interface ClientCard {
   filingsStatus?: FilingsStatusCounts;
   /** Client allowed consultant to file on their behalf (accepted clients only). */
   filingAuthorization?: boolean;
+  taxTypesManaged?: string[] | null;
 }
 
 export const enterpriseClientsService = {
@@ -533,9 +534,10 @@ export const enterpriseClientsService = {
               ? "Revoked"
               : "Pending Approval";
         const clientCompany = companyByUser.get(conn.userId);
-        const vatStatusRaw = (business?.vatStatus ?? "").toLowerCase();
-        const vatStatus: ClientCard["vatStatus"] =
-          vatStatusRaw === "registered" ? "Registered" : vatStatusRaw === "unregistered" ? "Unregistered" : "Pending";
+        const { resolveClientTaxProfile, taxTypesManagedFromFlags } = await import("./clientTaxProfile");
+        const taxProfile = await resolveClientTaxProfile(conn.userId);
+        const vatStatus: ClientCard["vatStatus"] = taxProfile.vatStatus;
+        const taxTypesManaged = taxTypesManagedFromFlags(taxProfile.applicableTaxes);
         const nextFiling = nextByUser.get(conn.userId) ?? null;
         const filingsStatus =
           filingsCountsByUser.get(conn.userId) ?? {
@@ -553,6 +555,7 @@ export const enterpriseClientsService = {
           isActive: conn.status === "active",
           status: statusLabel,
           vatStatus,
+          taxTypesManaged,
           nextFiling,
           filingsStatus,
           filingAuthorization: conn.filingAuthorization,

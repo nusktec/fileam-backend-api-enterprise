@@ -15,6 +15,8 @@ import {
   getClientTaxLiabilityInsight,
   getClientRevenueAnalyticsInsight,
   getClientExpenseIntelligenceInsight,
+  getFinancialNotes,
+  postFinancialNotes,
   getMonthlyCashFlow,
   addTransaction,
   getDocumentTypes,
@@ -57,6 +59,8 @@ router.get("/trial-balance", getClientTrialBalance);
 router.get("/trial-balance/pdf", getClientTrialBalancePdf);
 router.get("/summary", getSummary);
 router.get("/profit-loss", getProfitAndLoss);
+router.get("/notes", getFinancialNotes);
+router.post("/notes", postFinancialNotes);
 router.get("/cash-flow", getClientCashFlowInsight);
 router.get("/tax-liability", getClientTaxLiabilityInsight);
 router.get("/revenue-analytics", getClientRevenueAnalyticsInsight);

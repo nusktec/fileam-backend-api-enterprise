@@ -7,6 +7,7 @@ export function liveSaleWhere(userId: string, dateRange?: { gte: Date; lte: Date
     userId,
     ...(dateRange ? { saleDate: dateRange } : {}),
     status: { notIn: [SALE_STATUS.VOIDED, SALE_STATUS.REVERSED] },
+    undoAt: null,
   };
 }
 
@@ -19,6 +20,7 @@ export function liveExpenseWhere(
     userId,
     ...(dateRange ? { expenseDate: dateRange } : {}),
     status: { notIn: [SALE_STATUS.VOIDED, SALE_STATUS.REVERSED] },
+    undoAt: null,
   };
 }
 

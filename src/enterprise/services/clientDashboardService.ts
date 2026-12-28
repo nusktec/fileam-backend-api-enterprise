@@ -144,10 +144,11 @@ export async function getClientDashboard(linkedUserId: string) {
     breakdown.VAT = comp.vat.netVatPayable;
   }
   if (taxConfig?.cit ?? true) {
-    const storedRate = await storedClientCitRate({ clientUserId: linkedUserId });
-    const citRate = storedRate ?? comp.cit.citRate;
-    const citPayable = Math.max(0, summary.netProfit) * (citRate / PERCENT);
-    breakdown.CIT = citPayable;
+    const { resolveClientTaxProfile } = await import("./clientTaxProfile");
+    const citProfile = await resolveClientTaxProfile(linkedUserId);
+    breakdown.CIT = citProfile.citApplicable
+      ? Math.max(0, summary.netProfit) * (citProfile.citRate / PERCENT)
+      : 0;
   }
   if (taxConfig?.wht ?? true) {
     breakdown.WHT = comp.wht.estimatedWhtDeducted;
@@ -161,10 +162,26 @@ export async function getClientDashboard(linkedUserId: string) {
     breakdown.PIT = comp.pit.estimatedAnnualPit / 12;
   }
 
+  const { resolveClientTaxProfile, mobilePitFigures } = await import("./clientTaxProfile");
+  const profile = await resolveClientTaxProfile(linkedUserId);
+  if (!profile.citApplicable) breakdown.CIT = 0;
+  if (profile.pitApplicable) {
+    const pit = await mobilePitFigures(linkedUserId, thisYear);
+    breakdown.PIT = pit.remainingPayable;
+  } else {
+    breakdown.PIT = 0;
+  }
+  if (profile.applicableTaxes.paye) {
+    const { employeesService } = await import("../../mobile/services/employeesService");
+    const obligations = await employeesService.getObligations(linkedUserId);
+    breakdown.PAYE = obligations.paye.amount;
+  }
+
   const taxPersonaGuidance = buildTaxPersonaGuidancePayload(
     user.taxPersona,
     user.solopreneurRegistration,
   );
+  taxPersonaGuidance.applicableTaxes = profile.applicableTaxes;
 
   return {
     businessName,

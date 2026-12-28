@@ -2,11 +2,14 @@ import { Decimal } from "@prisma/client/runtime/library";
 import { prisma } from "../../config/database";
 import { monthDateRangeUtc } from "../../utils/dateRangeQuery";
 import { liveExpenseWhere, liveSaleWhere } from "../../utils/liveBookQuery";
-import { completionPercentFromStep } from "../../constants/filingWorkspace";
+import {
+  completionFromChecks,
+  filingReadinessChecks,
+  isFabricatedSubmissionReference,
+} from "../../constants/filingReadiness";
 import { collapseAnnualTaxPayables } from "./collapseAnnualTaxPayables";
 import {
   deriveHubFilingStatus,
-  isFilingCompliant,
   reopenPrematurelyClosedFilings,
 } from "../../constants/filingStatusRules";
 
@@ -35,10 +38,12 @@ export type FilingCompletionItemKey =
   | "submitted_to_authority";
 
 export type FilingCompletionItem = {
-  key: FilingCompletionItemKey;
+  key: string;
   label: string;
   met: boolean;
-  category: "filing_record" | "period_records" | "tax_specific" | "workflow";
+  category?: "filing_record" | "period_records" | "tax_specific" | "workflow";
+  description?: string;
+  fixPath?: string;
 };
 
 export type PeriodRecordCompliance = {
@@ -189,6 +194,7 @@ function buildFilingCompletion(
     submittedAt: Date | null;
     currentStep?: number;
     completedSteps?: unknown;
+    id?: string;
   },
   period: PeriodRecordCompliance,
   whtLineCount: number | null,
@@ -200,119 +206,17 @@ function buildFilingCompletion(
     items: FilingCompletionItem[];
   };
 } {
-  const complete =
-    p.status === "paid" ||
-    p.status === "overpaid" ||
-    (p.currentStep != null && p.currentStep >= 12) ||
-    isFilingCompliant({ status: p.status, completedSteps: p.completedSteps });
-  if (complete) {
-    return {
-      completionPercent: 100,
-      completion: { met: 12, total: 12, items: [] },
-    };
-  }
-  if (p.currentStep != null && p.currentStep >= 1) {
-    const stepPercent = completionPercentFromStep(p.currentStep);
-    return {
-      completionPercent: stepPercent,
-      completion: {
-        met: Math.max(0, p.currentStep - 1),
-        total: 12,
-        items: [],
-      },
-    };
-  }
-  const tt = (p.taxType || "").trim().toUpperCase();
-  const items: FilingCompletionItem[] = [];
-
-  const salesComplete =
-    period.saleCount === 0 || period.salesMissingEvidence === 0;
-  const expensesComplete =
-    period.expenseCount === 0 || period.expensesMissingReceipt === 0;
-
-  items.push({
-    key: "tax_amount_set",
-    label: "Amount due set on this filing",
-    met: decimalToNumber(p.totalPayable) > 0,
-    category: "filing_record",
+  const checks = filingReadinessChecks({
+    taxType: p.taxType,
+    filingId: p.id ?? "",
+    currentStep: p.currentStep,
+    completedSteps: p.completedSteps,
+    submittedAt: p.submittedAt,
+    documentUrl: p.documentUrl,
+    receiptUrl: p.receiptUrl,
+    status: p.status,
   });
-  items.push({
-    key: "filing_document_or_payment_proof",
-    label: "Filing document, acknowledgement, or payment proof added",
-    met: Boolean(
-      (p.documentUrl && p.documentUrl.trim() !== "") ||
-        (p.receiptUrl && p.receiptUrl.trim() !== ""),
-    ),
-    category: "filing_record",
-  });
-  items.push({
-    key: "filing_evidence_vault",
-    label: "Evidence vault document linked",
-    met: Boolean(p.evidenceVaultId && p.evidenceVaultId.trim() !== ""),
-    category: "filing_record",
-  });
-  items.push({
-    key: "period_sales_invoiced",
-    label:
-      period.saleCount === 0
-        ? "No sales this period (proof not required)"
-        : "All sales have invoice/vault attachment or sale receipt URL",
-    met: salesComplete,
-    category: "period_records",
-  });
-  items.push({
-    key: "period_expenses_receipted",
-    label:
-      period.expenseCount === 0
-        ? "No expenses this period (receipts not required)"
-        : "All expense receipts uploaded",
-    met: expensesComplete,
-    category: "period_records",
-  });
-
-  if (tt === "VAT") {
-    items.push({
-      key: "vat_state_of_operation",
-      label: "State of operation added (VAT)",
-      met: Boolean(p.stateOfOperation && p.stateOfOperation.trim() !== ""),
-      category: "tax_specific",
-    });
-    items.push({
-      key: "vat_registration_number",
-      label: "VAT / TIN on filing",
-      met: Boolean(
-        p.vatRegistrationNumber && p.vatRegistrationNumber.trim() !== "",
-      ),
-      category: "tax_specific",
-    });
-  } else if (tt === "WHT" && whtLineCount !== null) {
-    items.push({
-      key: "wht_schedule_lines",
-      label: "WHT schedule has line items",
-      met: whtLineCount > 0,
-      category: "tax_specific",
-    });
-  }
-
-  items.push({
-    key: "submitted_to_authority",
-    label: "Return submitted",
-    met: p.submittedAt != null,
-    category: "workflow",
-  });
-
-  const metCount = items.filter((i) => i.met).length;
-  const completionPercent =
-    items.length === 0 ? 0 : Math.round((metCount / items.length) * 100);
-
-  return {
-    completionPercent,
-    completion: {
-      met: metCount,
-      total: items.length,
-      items,
-    },
-  };
+  return completionFromChecks(checks);
 }
 
 function buildMissingEvidenceBreakdown(
@@ -388,6 +292,8 @@ export const filingsService = {
       if (opts.dateTo) where.filingDueDate.lte = opts.dateTo;
     }
 
+    const { taxPayablesService } = await import("./taxPayablesService");
+    await taxPayablesService.ensurePayablesForUser(userId);
     await collapseAnnualTaxPayables(userId);
     await reopenPrematurelyClosedFilings(userId);
 
@@ -541,6 +447,7 @@ export const filingsService = {
       });
       const { completionPercent, completion } = buildFilingCompletion(
         {
+          id: p.id,
           taxType: p.taxType,
           status: p.status,
           totalPayable: p.totalPayable,
@@ -685,6 +592,7 @@ export const filingsService = {
         : null;
     const { completionPercent, completion } = buildFilingCompletion(
       {
+        id: p.id,
         taxType: p.taxType,
         status: p.status,
         totalPayable: p.totalPayable,
@@ -709,6 +617,7 @@ export const filingsService = {
         ? (p.computation as Record<string, unknown>)
         : undefined;
 
+    const { toSignedFileUrl } = await import("../../utils/signedFileUrl");
     return {
       id: p.id,
       taxType: p.taxType,
@@ -720,7 +629,7 @@ export const filingsService = {
       dueDate: p.filingDueDate,
       submittedAt: p.submittedAt ?? undefined,
       submittedDate: p.submittedAt ?? undefined,
-      documentUrl: p.documentUrl ?? undefined,
+      documentUrl: (await toSignedFileUrl(p.documentUrl)) ?? undefined,
       evidenceVaultId: p.evidenceVaultId ?? undefined,
       stateOfOperation: p.stateOfOperation ?? undefined,
       vatRegistrationNumber: p.vatRegistrationNumber ?? undefined,
@@ -729,29 +638,31 @@ export const filingsService = {
       rcNumber: isCit ? (p.rcNumber ?? undefined) : undefined,
       companyName: isCit ? (p.companyName ?? undefined) : undefined,
       computation,
-      receiptUrl: p.receiptUrl ?? undefined,
+      receiptUrl: (await toSignedFileUrl(p.receiptUrl)) ?? undefined,
       completionPercent,
       completion,
       currentStep: p.currentStep,
       completedSteps: Array.isArray(p.completedSteps)
         ? (p.completedSteps as number[])
         : [],
-      submissionReference: p.submissionReference ?? undefined,
+        submissionReference: isFabricatedSubmissionReference(p.submissionReference)
+          ? undefined
+          : (p.submissionReference ?? undefined),
       rrr: p.rrr ?? undefined,
-      submissionProofUrl: p.submissionProofUrl ?? undefined,
-      paymentReceiptUrl: p.paymentReceiptUrl ?? undefined,
-      packageUrl: p.packageUrl ?? undefined,
-      documents: p.documents.map((d) => ({
+      submissionProofUrl: (await toSignedFileUrl(p.submissionProofUrl)) ?? undefined,
+      paymentReceiptUrl: (await toSignedFileUrl(p.paymentReceiptUrl)) ?? undefined,
+      packageUrl: (await toSignedFileUrl(p.packageUrl)) ?? undefined,
+      documents: await Promise.all(p.documents.map(async (d) => ({
         id: d.documentId,
         title: d.title,
         subtitle: d.subtitle ?? undefined,
         status: d.status,
         contentType: d.contentType,
-        fileUrl: d.fileUrl ?? undefined,
+        fileUrl: (await toSignedFileUrl(d.fileUrl)) ?? undefined,
         fileName: d.fileName ?? undefined,
         bytes: d.bytes ?? undefined,
         source: d.source,
-      })),
+      }))),
       frozen: p.frozen,
       validation: p.validation ?? undefined,
       periodRecordCompliance,

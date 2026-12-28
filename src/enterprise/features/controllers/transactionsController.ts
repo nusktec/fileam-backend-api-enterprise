@@ -48,6 +48,24 @@ export async function patchTransactionStage(
       String(req.params.id),
       stage,
     );
+    const { featuresAuditTrailService } = await import(
+      "../services/auditTrailService"
+    );
+    const { clientDisplayName } = await import("../services/notificationService");
+    await featuresAuditTrailService
+      .recordEvent({
+        txId: String(req.params.id),
+        clientUserId: req.linkedUserId!,
+        clientName: await clientDisplayName(req.linkedUserId!),
+        amount: 0,
+        actor: req.user?.id ?? "consultant",
+        actorType: "consultant",
+        type: "transaction_edited",
+        reason: `Pipeline stage set to ${stage}`,
+        category: "Expense",
+        transactionDate: new Date(),
+      })
+      .catch(() => undefined);
     sendResult(res, "Pipeline stage updated", data);
   } catch (error) {
     handle(res, error, "Failed to update pipeline stage");

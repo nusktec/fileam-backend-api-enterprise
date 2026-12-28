@@ -55,29 +55,13 @@ async function sumAnnualTurnoverAndProfit(
   userId: string,
   year: number,
 ): Promise<{ turnover: number; accountingProfit: number }> {
-  let turnover = 0;
-  let accountingProfit = 0;
-  for (let month = 1; month <= 12; month++) {
-    const { start, end } = monthDateRangeUtc(year, month);
-    const [sales, expenses] = await Promise.all([
-      prisma.sale.findMany({
-        where: liveSaleWhere(userId, { gte: start, lte: end }),
-        select: { amount: true, totalAmount: true },
-      }),
-      prisma.expense.findMany({
-        where: liveExpenseWhere(userId, { gte: start, lte: end }),
-        select: { amount: true },
-      }),
-    ]);
-    const income = sales.reduce((s, x) => s + d(x.amount), 0);
-    const grossSales = sales.reduce((s, x) => s + d(x.totalAmount), 0);
-    const exp = expenses.reduce((s, x) => s + d(x.amount), 0);
-    turnover += grossSales;
-    accountingProfit += income - exp;
-  }
+  const { getClientBooksForYear } = await import(
+    "../../enterprise/services/clientBooksService"
+  );
+  const books = await getClientBooksForYear(userId, year);
   return {
-    turnover: normalizeMoneyAmount(turnover),
-    accountingProfit: normalizeMoneyAmount(accountingProfit),
+    turnover: normalizeMoneyAmount(books.revenue),
+    accountingProfit: normalizeMoneyAmount(books.profit),
   };
 }
 

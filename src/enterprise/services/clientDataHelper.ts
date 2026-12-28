@@ -6,6 +6,9 @@ import {
   liveSaleWhere,
 } from "../../utils/liveBookQuery";
 import { PERCENT, KPI_PERCENT_ROUNDING_FACTOR } from "../../constants/percentages";
+import { getClientBooks } from "./clientBooksService";
+import { incomeTaxForYear } from "./clientTaxProfile";
+import { mapTransactionReview } from "./transactionDetailService";
 
 function decimalToNumber(d: Decimal | null | undefined): number {
   if (d == null) return 0;
@@ -35,6 +38,7 @@ export async function getClientTransactions(
     q?: string;
     type?: "income" | "expense";
     stage?: ClientTransactionStage;
+    review?: string;
   },
 ) {
   const limit = opts?.limit ?? 10;
@@ -42,18 +46,12 @@ export async function getClientTransactions(
   const order = opts?.sortOrder === "asc" ? "asc" : "desc";
   const sortBy: ClientTransactionSortBy = opts?.sortBy ?? "date";
 
-  const saleWhere: { userId: string; saleDate?: { gte?: Date; lte?: Date } } = {
-    userId,
-  };
-  const expenseWhere: {
-    userId: string;
-    expenseDate?: { gte?: Date; lte?: Date };
-  } = { userId };
-  if (opts?.dateFrom || opts?.dateTo) {
-    const r = { gte: opts.dateFrom, lte: opts.dateTo };
-    saleWhere.saleDate = { ...r };
-    expenseWhere.expenseDate = { ...r };
-  }
+  const dateRange =
+    opts?.dateFrom || opts?.dateTo
+      ? { gte: opts.dateFrom ?? new Date(0), lte: opts.dateTo ?? new Date() }
+      : undefined;
+  const saleWhere = liveSaleWhere(userId, dateRange);
+  const expenseWhere = liveExpenseWhere(userId, dateRange);
 
   const [sales, expenses, pipelineRows] = await Promise.all([
     prisma.sale.findMany({
@@ -82,6 +80,7 @@ export async function getClientTransactions(
     stage: string;
     counterparty: string;
     searchText: string;
+    reviewStatus: string;
   };
 
   const items: Item[] = [
@@ -89,17 +88,23 @@ export async function getClientTransactions(
       const description = `Invoice ${s.invoiceNumber}${s.customerName ? ` - ${s.customerName}` : ""}`;
       const stage = stageByKey.get(`sale:${s.id}`) ?? "IMPORTED";
       const amount = decimalToNumber(s.totalAmount);
+      const vatAmount = decimalToNumber(s.vatAmount);
+      const baseAmount = decimalToNumber(s.amount);
       return {
         row: {
           id: `sale-${s.id}`,
           date: s.saleDate,
           description,
           amount,
+          vatAmount,
+          baseAmount,
+          category: s.category ?? null,
           status: s.status,
           type: "income",
           pipelineStage: stage,
           customerName: s.customerName ?? null,
           customerId: s.customerId ?? null,
+          review: mapTransactionReview(s),
           createdById: s.createdById ?? s.userId,
           createdBy: s.createdBy
             ? { id: s.createdBy.id, name: `${s.createdBy.firstName} ${s.createdBy.lastName}`.trim() }
@@ -110,6 +115,7 @@ export async function getClientTransactions(
         type: "income",
         stage,
         counterparty: s.customerName ?? "",
+        reviewStatus: s.reviewStatus,
         searchText: [description, s.customerName, s.category, s.invoiceNumber]
           .filter(Boolean)
           .join(" ")
@@ -120,17 +126,23 @@ export async function getClientTransactions(
       const description = `${e.category}: ${e.description}`;
       const stage = stageByKey.get(`expense:${e.id}`) ?? "IMPORTED";
       const total = decimalToNumber(e.totalAmount);
+      const vatAmount = decimalToNumber(e.vatAmount);
+      const baseAmount = decimalToNumber(e.amount);
       return {
         row: {
           id: `expense-${e.id}`,
           date: e.expenseDate,
           description,
           amount: -total,
-          status: "Recorded",
+          vatAmount,
+          baseAmount,
+          category: e.category ?? null,
+          status: e.status,
           type: "expense",
           pipelineStage: stage,
           supplierName: e.supplierName ?? null,
           supplierId: e.supplierId ?? null,
+          review: mapTransactionReview(e),
           createdById: e.createdById ?? e.userId,
           createdBy: e.createdBy
             ? { id: e.createdBy.id, name: `${e.createdBy.firstName} ${e.createdBy.lastName}`.trim() }
@@ -141,6 +153,7 @@ export async function getClientTransactions(
         type: "expense",
         stage,
         counterparty: e.supplierName ?? "",
+        reviewStatus: e.reviewStatus,
         searchText: [description, e.category, e.description, e.supplierName]
           .filter(Boolean)
           .join(" ")
@@ -151,10 +164,15 @@ export async function getClientTransactions(
 
   // Type and search narrow the set; stage is applied after the header counts are taken.
   const q = opts?.q?.trim().toLowerCase() ?? "";
+  const reviewFilter = (opts?.review ?? "").trim().toLowerCase();
   const narrowed = items.filter(
     (i) =>
       (!opts?.type || i.type === opts.type) &&
-      (!q || i.searchText.includes(q)),
+      (!q || i.searchText.includes(q)) &&
+      (!reviewFilter ||
+        String(i.reviewStatus ?? "").toLowerCase() === reviewFilter ||
+        String((i.row.review as { status?: string } | null)?.status ?? "").toLowerCase() ===
+          reviewFilter),
   );
 
   const stageCounts: Record<ClientTransactionStage, number> = {
@@ -163,9 +181,20 @@ export async function getClientTransactions(
     adjusted: 0,
     finalized: 0,
   };
+  const stageTotals: Record<ClientTransactionStage, { count: number; netAmount: number }> = {
+    imported: { count: 0, netAmount: 0 },
+    reviewed: { count: 0, netAmount: 0 },
+    adjusted: { count: 0, netAmount: 0 },
+    finalized: { count: 0, netAmount: 0 },
+  };
   for (const i of narrowed) {
     const key = i.stage.toLowerCase() as ClientTransactionStage;
-    if (key in stageCounts) stageCounts[key] += 1;
+    if (key in stageCounts) {
+      stageCounts[key] += 1;
+      stageTotals[key].count += 1;
+      const base = Number((i.row as { baseAmount?: number }).baseAmount ?? Math.abs(i.amount));
+      stageTotals[key].netAmount += i.type === "expense" ? -base : base;
+    }
   }
 
   const stageUpper = opts?.stage?.toUpperCase();
@@ -188,26 +217,19 @@ export async function getClientTransactions(
   const start = (page - 1) * limit;
   const data = filtered.slice(start, start + limit).map((i) => i.row);
 
-  return { data, total, page, limit, stageCounts };
+  return { data, total, page, limit, stageCounts, stageTotals };
 }
 
-export async function getClientFinancialSummary(userId: string) {
-  const [salesSum, expensesSum] = await Promise.all([
-    prisma.sale.aggregate({
-      where: liveSaleWhere(userId),
-      _sum: { totalAmount: true },
-    }),
-    prisma.expense.aggregate({
-      where: liveExpenseWhere(userId),
-      _sum: { totalAmount: true },
-    }),
-  ]);
-  const totalIncome = decimalToNumber(salesSum._sum.totalAmount);
-  const totalExpenses = decimalToNumber(expensesSum._sum.totalAmount);
+export async function getClientFinancialSummary(userId: string, year?: number) {
+  const y = year ?? new Date().getUTCFullYear();
+  const books = await getClientBooks(userId, {
+    start: new Date(Date.UTC(y, 0, 1)),
+    end: new Date(Date.UTC(y, 11, 31, 23, 59, 59, 999)),
+  });
   return {
-    totalIncome,
-    totalExpenses,
-    netProfit: totalIncome - totalExpenses,
+    totalIncome: books.revenue,
+    totalExpenses: books.expenses,
+    netProfit: books.profit,
   };
 }
 
@@ -223,7 +245,7 @@ export async function getClientExpenseBreakdown(userId: string, year?: number) {
   for (const e of expenses) {
     if (!isLiveBookStatus(e.status)) continue;
     const cat = e.category || "Other";
-    byCategory[cat] = (byCategory[cat] ?? 0) + Number(e.totalAmount);
+    byCategory[cat] = (byCategory[cat] ?? 0) + Number(e.amount);
   }
   return Object.entries(byCategory).map(([category, total]) => ({
     category,
@@ -242,13 +264,13 @@ export async function getClientMonthlyCashFlow(userId: string, year: number) {
     if (!isLiveBookStatus(s.status)) continue;
     const d = new Date(s.saleDate);
     if (d.getFullYear() === year)
-      byMonth[d.getMonth() + 1] += decimalToNumber(s.totalAmount);
+      byMonth[d.getMonth() + 1] += decimalToNumber(s.amount);
   }
   for (const e of expenses) {
     if (!isLiveBookStatus(e.status)) continue;
     const d = new Date(e.expenseDate);
     if (d.getFullYear() === year)
-      byMonth[d.getMonth() + 1] -= decimalToNumber(e.totalAmount);
+      byMonth[d.getMonth() + 1] -= decimalToNumber(e.amount);
   }
   return Object.entries(byMonth).map(([month, value]) => ({
     month: Number(month),
@@ -266,98 +288,80 @@ export async function getClientPlBreakdown(userId: string, range: ClientPlRange)
   const end = new Date(range.end);
   end.setHours(23, 59, 59, 999);
 
-  const [sales, expenses] = await Promise.all([
-    prisma.sale.findMany({
-      where: liveSaleWhere(userId, { gte: start, lte: end }),
-    }),
-    prisma.expense.findMany({
-      where: liveExpenseWhere(userId, { gte: start, lte: end }),
-    }),
-  ]);
+  const books = await getClientBooks(userId, { start, end });
+  const year = start.getUTCFullYear();
+  const incomeTax = await incomeTaxForYear(userId, year);
+  const profitBeforeTax = books.profit;
+  const profitAfterTax = profitBeforeTax - incomeTax.amount;
+  const grossProfit = books.revenue - books.costOfSales;
+  const ebitda = grossProfit - books.operatingExpenses - books.payroll;
+  const monthTaxRate = incomeTax.type === "CIT" ? incomeTax.rate / PERCENT : 0;
 
-  const revenueTotal = sales.reduce(
-    (s, x) => s + decimalToNumber(x.totalAmount),
-    0,
-  );
-  const expenseTotal = expenses.reduce(
-    (s, x) => s + decimalToNumber(x.totalAmount),
-    0,
-  );
-  const netProfit = revenueTotal - expenseTotal;
-
-  const revenueByCategory: Record<string, number> = {};
-  for (const s of sales) {
-    const c = s.category?.trim() || "Uncategorized";
-    revenueByCategory[c] =
-      (revenueByCategory[c] ?? 0) + decimalToNumber(s.totalAmount);
-  }
-  const expensesByCategory: Record<string, number> = {};
-  for (const e of expenses) {
-    const c = e.category?.trim() || "Other";
-    expensesByCategory[c] =
-      (expensesByCategory[c] ?? 0) + decimalToNumber(e.totalAmount);
-  }
-
-  const byMonthKey = new Map<
-    string,
-    { revenue: number; expenses: number; net: number }
-  >();
-  for (const s of sales) {
-    const d = new Date(s.saleDate);
-    const key = `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}`;
-    const row = byMonthKey.get(key) ?? { revenue: 0, expenses: 0, net: 0 };
-    row.revenue += decimalToNumber(s.totalAmount);
-    row.net = row.revenue - row.expenses;
-    byMonthKey.set(key, row);
-  }
-  for (const e of expenses) {
-    const d = new Date(e.expenseDate);
-    const key = `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}`;
-    const row = byMonthKey.get(key) ?? { revenue: 0, expenses: 0, net: 0 };
-    row.expenses += decimalToNumber(e.totalAmount);
-    row.net = row.revenue - row.expenses;
-    byMonthKey.set(key, row);
-  }
-
-  const monthlyBreakdown = [...byMonthKey.entries()]
-    .sort(([a], [b]) => a.localeCompare(b))
-    .map(([period, v]) => ({
-      period,
-      revenue: v.revenue,
-      expenses: v.expenses,
-      netProfit: v.net,
-    }));
+  const monthlyBreakdown = books.monthly.map((m) => {
+    const monthProfitBeforeTax = m.profit;
+    const monthTaxAmount =
+      incomeTax.type === "CIT"
+        ? Math.max(0, monthProfitBeforeTax) * monthTaxRate
+        : 0;
+    return {
+      period: m.period,
+      revenue: m.revenue,
+      costOfSales: m.costOfSales,
+      grossProfit: m.revenue - m.costOfSales,
+      payroll: m.payroll,
+      depreciation: m.depreciation,
+      ebitda: m.revenue - m.costOfSales - m.payroll,
+      otherIncome: m.otherIncome,
+      expenses: m.expenses,
+      profitBeforeTax: monthProfitBeforeTax,
+      incomeTax: { type: incomeTax.type, amount: monthTaxAmount },
+      profitAfterTax: monthProfitBeforeTax - monthTaxAmount,
+      vatExcluded: true,
+      netProfit: m.profit,
+    };
+  });
 
   const profitMarginPercent =
-    revenueTotal > 0
+    books.revenue > 0
       ? Math.round(
-          (netProfit / revenueTotal) *
+          (books.profit / books.revenue) *
             PERCENT *
             KPI_PERCENT_ROUNDING_FACTOR,
         ) / KPI_PERCENT_ROUNDING_FACTOR
       : 0;
 
   const formulas = {
-    netProfit: "sum(sale.totalAmount for saleDate in range) − sum(expense.totalAmount for expenseDate in range)",
+    netProfit:
+      "revenue excluding VAT − operating expenses excluding VAT − payroll (6110/6120) − depreciation; asset purchases excluded",
     profitMarginPercent:
       "round((netProfit ÷ revenueTotal) × 100, 1 decimal) or 0 if revenue is 0",
-    revenueByCategory: "Per sale row: add totalAmount to bucket category || 'Uncategorized'",
-    expensesByCategory: "Per expense row: add totalAmount to bucket category || 'Other'",
+    revenueByCategory: "Per live sale: add amount (ex VAT) to bucket category || 'Uncategorized'",
+    expensesByCategory: "Per live operating expense: add amount (ex VAT); payroll and depreciation added",
   };
 
   return {
     range: { start: start.toISOString(), end: end.toISOString() },
-    revenueTotal,
-    expenseTotal,
-    netProfit,
+    revenueTotal: books.revenue,
+    expenseTotal: books.expenses,
+    netProfit: books.profit,
+    costOfSales: books.costOfSales,
+    grossProfit,
+    payroll: books.payroll,
+    depreciation: books.depreciation,
+    ebitda,
+    otherIncome: books.otherIncome,
+    profitBeforeTax,
+    incomeTax: { type: incomeTax.type, amount: incomeTax.amount },
+    profitAfterTax,
+    vatExcluded: true,
     profitMarginPercent,
-    revenueByCategory,
-    expensesByCategory,
+    revenueByCategory: books.revenueByCategory,
+    expensesByCategory: books.expensesByCategory,
     monthlyBreakdown,
     formulas,
     recordCounts: {
-      sales: sales.length,
-      expenses: expenses.length,
+      sales: books.saleCount,
+      expenses: books.expenseCount,
     },
   };
 }

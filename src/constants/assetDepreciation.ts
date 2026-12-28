@@ -114,15 +114,26 @@ function computeReducingBalance(
   purchaseDate: Date,
   asOf: Date,
 ): AssetDepreciationResult {
-  if (ratePercent <= 0 || cost <= residual) {
+  let rate = ratePercent / PERCENT;
+  if (
+    usefulLife != null &&
+    usefulLife > 0 &&
+    cost > 0 &&
+    residual > 0 &&
+    residual < cost
+  ) {
+    rate = 1 - Math.pow(residual / cost, 1 / usefulLife);
+  } else if (usefulLife != null && usefulLife > 0 && cost > residual) {
+    rate = 1 - Math.pow(Math.max(residual, 1) / cost, 1 / usefulLife);
+  }
+  const ratePercentUsed = rate * PERCENT;
+  if (rate <= 0 || cost <= residual) {
     return {
       ...emptyResult(cost, "REDUCING_BALANCE"),
       remainingUsefulLife: usefulLife,
-      depreciationPercentage: ratePercent,
+      depreciationPercentage: ratePercentUsed,
     };
   }
-
-  const rate = ratePercent / PERCENT;
   const depStart = depreciationStartMonth(purchaseDate);
   if (asOf.getTime() < depStart.getTime()) {
     const annualFromCost = normalizeMoneyAmount(
@@ -134,7 +145,7 @@ function computeReducingBalance(
       accumulatedDepreciation: 0,
       bookValue: cost,
       remainingUsefulLife: usefulLife,
-      depreciationPercentage: ratePercent,
+      depreciationPercentage: ratePercentUsed,
       depreciationPerUnit: null,
       method: "REDUCING_BALANCE",
     };
@@ -183,7 +194,7 @@ function computeReducingBalance(
       usefulLife != null && usefulLife > 0
         ? normalizeMoneyAmount(Math.max(0, usefulLife - yearsElapsed))
         : usefulLife,
-    depreciationPercentage: ratePercent,
+    depreciationPercentage: ratePercentUsed,
     depreciationPerUnit: null,
     method: "REDUCING_BALANCE",
   };

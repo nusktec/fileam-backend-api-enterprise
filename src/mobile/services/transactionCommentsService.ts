@@ -531,6 +531,29 @@ export const transactionCommentsService = {
         message: mapMessage(message),
         clientReadAt: thread.clientReadAt,
       };
+    }).then(async (result) => {
+      try {
+        const user = await prisma.user.findUnique({
+          where: { id: input.clientUserId },
+          select: { email: true, firstName: true },
+        });
+        if (user?.email) {
+          const { smtpTransporter, emailSender } = await import(
+            "../../config/smtp"
+          );
+          await smtpTransporter.sendMail({
+            from: emailSender.email
+              ? `${emailSender.name} <${emailSender.email}>`
+              : emailSender.email,
+            to: user.email,
+            subject: "Your consultant commented on a transaction",
+            text: `${user.firstName ?? "Hello"}, your consultant left a comment on a transaction. Open FileAm to reply.`,
+          });
+        }
+      } catch {
+        /* never block the comment */
+      }
+      return result;
     });
   },
 };

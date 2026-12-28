@@ -17,7 +17,7 @@ export const featuresTaxAssumptionsService = {
     const access = await canAccessClient(consultantUserId, clientId);
     if (!access.allowed || !access.linkedUserId) {
       throw new HttpReplyError(
-        HttpStatusCode.NOT_FOUND,
+        HttpStatusCode.FORBIDDEN,
         "Client not found or access denied.",
       );
     }
@@ -55,7 +55,11 @@ export const featuresTaxAssumptionsService = {
         existing?.vatRegistrationStatus ??
         "not-registered",
       applicationCitRate:
-        patch.applicationCitRate ?? existing?.applicationCitRate ?? 30,
+        patch.applicationCitRate ??
+        existing?.applicationCitRate ??
+        (await (
+          await import("../../services/clientTaxProfile")
+        ).resolveClientTaxProfile(access.linkedUserId)).citRate,
       msmeExemptionEligible:
         patch.msmeExemptionEligible ??
         existing?.msmeExemptionEligible ??

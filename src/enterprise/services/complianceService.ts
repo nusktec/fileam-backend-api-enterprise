@@ -36,7 +36,17 @@ export async function getComplianceStats(consultantUserId: string) {
       pendingFilings: 0,
       paymentDues: 0,
       completedFilings: 0,
+      overdueCount: 0,
+      dueThisWeek: 0,
+      amountDue: 0,
     };
+  }
+
+  const { taxPayablesService } = await import(
+    "../../mobile/services/taxPayablesService"
+  );
+  for (const id of clientUserIds) {
+    await taxPayablesService.ensurePayablesForUser(id, 1).catch(() => undefined);
   }
 
   const payables = await prisma.taxPayable.findMany({
@@ -47,6 +57,12 @@ export async function getComplianceStats(consultantUserId: string) {
   let pendingFilings = 0;
   let paymentDues = 0;
   let completedFilings = 0;
+  let overdueCount = 0;
+  let dueThisWeek = 0;
+  let amountDue = 0;
+  const now = new Date();
+  const weekEnd = new Date(now);
+  weekEnd.setDate(weekEnd.getDate() + 7);
 
   for (const p of payables) {
     const totalPayable = decimalToNumber(p.totalPayable);
@@ -59,8 +75,15 @@ export async function getComplianceStats(consultantUserId: string) {
       completedFilings++;
     } else if (p.submittedAt) {
       paymentDues++;
+      amountDue += Math.max(0, totalPayable - totalPaid);
     } else {
       pendingFilings++;
+      amountDue += Math.max(0, totalPayable - totalPaid);
+    }
+    const due = new Date(p.filingDueDate);
+    if (p.status !== "paid" && totalPaid < totalPayable) {
+      if (due < now) overdueCount++;
+      else if (due <= weekEnd) dueThisWeek++;
     }
   }
 
@@ -68,6 +91,9 @@ export async function getComplianceStats(consultantUserId: string) {
     pendingFilings,
     paymentDues,
     completedFilings,
+    overdueCount,
+    dueThisWeek,
+    amountDue: Math.round(amountDue),
   };
 }
 

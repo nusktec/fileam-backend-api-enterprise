@@ -45,7 +45,7 @@ export async function uploadMedia(req: IRequest, res: Response): Promise<void> {
     .json(outJson(true, "File uploaded", { url: result.url, key: result.key }));
 }
 
-const PRESIGNED_EXPIRY_DEFAULT = 3600;
+const PRESIGNED_EXPIRY_DEFAULT = 15 * 60;
 const PRESIGNED_EXPIRY_MAX = 604800;
 
 export async function getPresignedUrlForView(
@@ -93,6 +93,18 @@ export async function viewMedia(req: IRequest, res: Response): Promise<void> {
     res
       .status(HttpStatusCode.BAD_REQUEST)
       .json(outJson(false, "Query parameter 'key' is required", null));
+    return;
+  }
+  const { verifySignedFileToken } = await import("../utils/signedFileUrl");
+  const signedOk = verifySignedFileToken(
+    key,
+    req.query.exp as string | undefined,
+    req.query.sig as string | undefined,
+  );
+  if (!signedOk && !req.user?.id) {
+    res
+      .status(HttpStatusCode.UNAUTHORIZED)
+      .json(outJson(false, "Signed link required", null));
     return;
   }
   const rawExpires = req.query.expiresIn;

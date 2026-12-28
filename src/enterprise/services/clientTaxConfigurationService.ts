@@ -29,13 +29,18 @@ export async function getTaxConfiguration(
     clientUserId: linkedUserId ?? undefined,
     companyId,
   });
+  const profile = linkedUserId
+    ? await (
+        await import("./clientTaxProfile")
+      ).resolveClientTaxProfile(linkedUserId)
+    : null;
 
   return {
-    vat: config?.vat ?? false,
-    paye: config?.paye ?? false,
-    wht: config?.wht ?? false,
-    cit: config?.cit ?? false,
-    pit: config?.pit ?? false,
+    vat: profile?.applicableTaxes.vat ?? config?.vat ?? false,
+    paye: profile?.applicableTaxes.paye ?? config?.paye ?? false,
+    wht: profile?.applicableTaxes.wht ?? config?.wht ?? false,
+    cit: profile?.applicableTaxes.cit ?? config?.cit ?? false,
+    pit: profile?.applicableTaxes.pit ?? config?.pit ?? false,
     stampDuties: config?.stampDuties ?? false,
     vatRegistrationStatus:
       assumptions?.vatRegistrationStatus ?? "not-registered",

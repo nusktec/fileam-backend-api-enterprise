@@ -27,6 +27,7 @@ import {
   resolvePlDateRange,
   type ProfitAndLossQueryOpts,
 } from "./enterpriseFinancialsService";
+import { liveExpenseWhere, liveSaleWhere } from "../../utils/liveBookQuery";
 
 function decimalToNumber(d: Decimal | null | undefined): number {
   if (d == null) return 0;
@@ -46,9 +47,11 @@ function norm(s: string | null | undefined): string {
 }
 
 function vatFilingDueIso(periodYear: number, periodMonth1Based: number): string {
-  const m0 = periodMonth1Based - 1;
-  const due = new Date(periodYear, m0 + 1, VAT_FILING_DAY);
-  return due.toISOString().slice(0, 10);
+  const dueMonth = periodMonth1Based === 12 ? 1 : periodMonth1Based + 1;
+  const dueYear = periodMonth1Based === 12 ? periodYear + 1 : periodYear;
+  return new Date(Date.UTC(dueYear, dueMonth - 1, VAT_FILING_DAY))
+    .toISOString()
+    .slice(0, 10);
 }
 
 function dueDateStatus(isoDate: string): "overdue" | "upcoming" | "future" {
@@ -129,20 +132,12 @@ export async function getClientCashFlow(
       ledgerNetByRawCode(linkedUserId, { from: flowStart, to: endDay }),
       ledgerCashFlow(linkedUserId, flowStart, endDay),
       prisma.sale.findMany({
-        where: {
-          userId: linkedUserId,
-          undoAt: null,
-          saleDate: { gte: start, lte: end },
-        },
-        select: { totalAmount: true },
+        where: liveSaleWhere(linkedUserId, { gte: start, lte: end }),
+        select: { amount: true },
       }),
       prisma.expense.findMany({
-        where: {
-          userId: linkedUserId,
-          undoAt: null,
-          expenseDate: { gte: start, lte: end },
-        },
-        select: { totalAmount: true },
+        where: liveExpenseWhere(linkedUserId, { gte: start, lte: end }),
+        select: { amount: true },
       }),
     ]);
 
@@ -164,9 +159,9 @@ export async function getClientCashFlow(
       -chartSum(closingChart, codes) - -chartSum(openingChart, codes),
     );
 
-  const revenue = sales.reduce((s, r) => s + decimalToNumber(r.totalAmount), 0);
+  const revenue = sales.reduce((s, r) => s + decimalToNumber(r.amount), 0);
   const expenseTotal = expenses.reduce(
-    (s, r) => s + decimalToNumber(r.totalAmount),
+    (s, r) => s + decimalToNumber(r.amount),
     0,
   );
   const netProfit = normalizeMoneyAmount(revenue - expenseTotal);
@@ -283,47 +278,26 @@ export async function getClientCashFlow(
 
 export async function getClientTaxLiability(linkedUserId: string, year: number) {
   const y = Number.isFinite(year) ? year : new Date().getFullYear();
-  const start = new Date(y, 0, 1, 0, 0, 0, 0);
-  const end = new Date(y, 11, 31, 23, 59, 59, 999);
 
-  const [sales, expenses, user, payables, business, fixedAssetRows] =
-    await Promise.all([
-    prisma.sale.findMany({
-      where: { userId: linkedUserId, saleDate: { gte: start, lte: end } },
-    }),
-    prisma.expense.findMany({
-      where: { userId: linkedUserId, expenseDate: { gte: start, lte: end } },
-    }),
-    prisma.user.findUnique({
-      where: { id: linkedUserId },
-      select: {
-        taxPersona: true,
-        solopreneurRegistration: true,
-        employmentGrossSalaryMonthly: true,
-      },
-    }),
+  const { getClientBooksForYear } = await import("./clientBooksService");
+  const {
+    resolveClientTaxProfile,
+    mobilePitFigures,
+    incomeTaxForYear,
+  } = await import("./clientTaxProfile");
+  const { computeWhtFigures } = await import(
+    "../../mobile/services/vatWhtOverviewService"
+  );
+  const { payeFilingDueDateUtc } = await import("../../constants/taxPayable");
+
+  const [books, profile, payables] = await Promise.all([
+    getClientBooksForYear(linkedUserId, y),
+    resolveClientTaxProfile(linkedUserId),
     prisma.taxPayable.findMany({
       where: { userId: linkedUserId, periodYear: y },
     }),
-    prisma.business.findFirst({
-      where: { userId: linkedUserId },
-      orderBy: { updatedAt: "desc" },
-      select: { businessType: true, sector: true },
-    }),
-    prisma.asset.findMany({
-      where: {
-        userId: linkedUserId,
-        status: { in: [...ASSET_ON_BOOKS_STATUSES] },
-      },
-      select: { purchaseCost: true },
-    }),
   ]);
-
-  const guidance = buildTaxPersonaGuidancePayload(
-    user?.taxPersona ?? null,
-    user?.solopreneurRegistration ?? null,
-  );
-  const flags = guidance.applicableTaxes;
+  const flags = profile.applicableTaxes;
 
   const { taxComputationService } = await import(
     "../../mobile/services/taxComputationService"
@@ -344,80 +318,43 @@ export async function getClientTaxLiability(linkedUserId: string, year: number) 
   netVat = normalizeMoneyAmount(netVat);
   totalIncomeExVat = normalizeMoneyAmount(totalIncomeExVat);
 
-  const totalIncome = sales.reduce(
-    (s, x) => s + decimalToNumber(x.totalAmount),
-    0,
-  );
-  const serviceIncome = sales
-    .filter((x) => x.serviceIncome)
-    .reduce((s, x) => s + decimalToNumber(x.amount), 0);
-  const totalExpenses = expenses.reduce(
-    (s, x) => s + decimalToNumber(x.totalAmount),
-    0,
-  );
-  const netProfit = totalIncome - totalExpenses;
-  const taxableProfit = Math.max(0, Math.round(netProfit));
-  const fixedAssetsProxy = fixedAssetRows.reduce(
-    (s, x) => s + decimalToNumber(x.purchaseCost),
-    0,
-  );
-  const booksCit = estimateCitFromBooks({
-    annualizedTurnover: totalIncome,
-    annualizedProfit: taxableProfit,
-    fixedAssets: fixedAssetsProxy,
-    businessType: business?.businessType,
-    sector: business?.sector,
-  });
-  const storedCitRate = await storedClientCitRate({
-    clientUserId: linkedUserId,
-  });
-  const citRate = storedCitRate ?? booksCit.citRate;
-  const estimatedAnnualCit =
-    storedCitRate == null
-      ? booksCit.estimatedAnnualCit
-      : roundCitNaira(booksCit.assessableProfitProxy * (storedCitRate / PERCENT));
+  const taxableProfit = Math.max(0, Math.round(books.profit));
+  const incomeTax = await incomeTaxForYear(linkedUserId, y);
+  const citRate = profile.citRate;
+  const citLiability = profile.citApplicable ? incomeTax.amount : 0;
   const citEstimate = {
-    ...booksCit,
+    taxClassLabel: profile.citClassification,
     citRate,
-    estimatedAnnualCit,
-    totalCitLiability: estimatedAnnualCit + booksCit.developmentLevy,
+    estimatedAnnualCit: citLiability,
+    developmentLevy: 0,
+    totalCitLiability: citLiability,
   };
-  const citLiability = citEstimate.totalCitLiability;
-  const whtRentRate = WHT_RATE_TABLE.RENT.corporate;
 
-  const whtServices = Math.round(
-    (serviceIncome * WHT_RATE_SERVICES_PERCENT) / PERCENT,
-  );
-  let whtRent = 0;
-  let whtSurvey = 0;
-  for (const e of expenses) {
-    const base = decimalToNumber(e.amount);
-    const c = norm(e.category);
-    const h = `${c} ${norm(e.description)}`;
-    if (/(rent|lease)/i.test(h))
-      whtRent += Math.round((base * whtRentRate) / PERCENT);
-    else if (/survey/i.test(h))
-      whtSurvey += Math.round((base * 5) / PERCENT);
+  let whtTotal = 0;
+  const whtItems: Array<{ label: string; amount: number }> = [];
+  for (let month = 1; month <= 12; month++) {
+    const key = `${y}-${String(month).padStart(2, "0")}`;
+    const figures = await computeWhtFigures(linkedUserId, key).catch(() => null);
+    if (!figures) continue;
+    whtTotal += figures.totalWht;
   }
-  const whtTotal = whtServices + whtRent + whtSurvey;
+  whtTotal = normalizeMoneyAmount(whtTotal);
+  if (whtTotal > 0) {
+    whtItems.push({
+      label: "Withholding Tax (vatWhtOverviewService.computeWhtFigures)",
+      amount: whtTotal,
+    });
+  }
 
-  const salaryMonthly =
-    user?.employmentGrossSalaryMonthly != null
-      ? decimalToNumber(user.employmentGrossSalaryMonthly)
-      : 0;
   let payeAnnual = 0;
   if (flags.paye) {
     const employeePayeMonthly = await computeTotalMonthlyPayeForUser(linkedUserId);
-    if (employeePayeMonthly > 0) {
-      payeAnnual = Math.round(employeePayeMonthly * 12);
-    } else if (salaryMonthly > 0) {
-      payeAnnual = Math.round(
-        computeLegacyPayeMonthlyFromProfileGross(salaryMonthly) * 12,
-      );
-    }
+    payeAnnual = Math.round(employeePayeMonthly * 12);
   }
 
-  const pitEst = estimateAnnualPersonalIncomeTaxNg(taxableProfit);
+  const pit = profile.pitApplicable
+    ? await mobilePitFigures(linkedUserId, y)
+    : null;
 
   const vatRows = payables.filter((p) => p.taxType === "VAT");
   const whtRows = payables.filter((p) => p.taxType === "WHT");
@@ -426,7 +363,7 @@ export async function getClientTaxLiability(linkedUserId: string, year: number) 
 
   const vatDue = vatFilingDueIso(y, 12);
   const whtDue = vatFilingDueIso(y, 12);
-  const payeDue = `${y}-04-18`;
+  const payeDue = payeFilingDueDateUtc(y, 12).toISOString().slice(0, 10);
   const citDue = `${y}-06-30`;
 
   const sections: Array<{
@@ -477,22 +414,6 @@ export async function getClientTaxLiability(linkedUserId: string, year: number) 
     });
   }
 
-  const whtItems: Array<{ label: string; amount: number }> = [];
-  if (whtServices > 0)
-    whtItems.push({
-      label: "WHT on Professional Services",
-      amount: whtServices,
-    });
-  if (whtRent > 0)
-    whtItems.push({
-      label: `WHT on Rent (${whtRentRate}%)`,
-      amount: whtRent,
-    });
-  if (whtSurvey > 0)
-    whtItems.push({ label: "WHT on Surveys (5%)", amount: whtSurvey });
-  if (whtItems.length === 0 && whtTotal > 0)
-    whtItems.push({ label: "Withholding Tax (estimated)", amount: whtTotal });
-
   sections.push({
     id: "wht",
     label: "Withholding Tax (WHT)",
@@ -503,56 +424,49 @@ export async function getClientTaxLiability(linkedUserId: string, year: number) 
     dueDateStatus: dueDateStatus(whtDue),
   });
 
-  sections.push({
-    id: "cit",
-    label: "Companies Income Tax (CIT)",
-    status: citRows.length ? payableSectionStatus(citRows) : "computed",
-    total: citLiability,
-    items: [
-      { label: "Taxable Profit (books proxy)", amount: taxableProfit },
-      {
-        label: "Tax Class",
-        amount: null,
-        isRate: true,
-        rateValue: citEstimate.taxClassLabel,
-      },
-      {
-        label: "CIT Rate",
-        amount: null,
-        isRate: true,
-        rateValue: `${citEstimate.citRate}%`,
-      },
-      ...(citEstimate.developmentLevy > 0
-        ? [
-            {
-              label: "Development Levy (4%)",
-              amount: citEstimate.developmentLevy,
-            },
-          ]
-        : []),
-      { label: "CIT Liability (estimated)", amount: citEstimate.estimatedAnnualCit },
-      { label: "Total CIT + Levy", amount: citLiability },
-    ],
-    dueDate: citDue,
-    dueDateStatus: dueDateStatus(citDue),
-  });
+  if (flags.cit) {
+    sections.push({
+      id: "cit",
+      label: "Companies Income Tax (CIT)",
+      status: citRows.length ? payableSectionStatus(citRows) : "computed",
+      total: citLiability,
+      items: [
+        { label: "Taxable Profit", amount: taxableProfit },
+        {
+          label: "Tax Class",
+          amount: null,
+          isRate: true,
+          rateValue: citEstimate.taxClassLabel,
+        },
+        {
+          label: "CIT Rate",
+          amount: null,
+          isRate: true,
+          rateValue: `${citEstimate.citRate}%`,
+        },
+        { label: "CIT Liability", amount: citLiability },
+      ],
+      dueDate: citDue,
+      dueDateStatus: dueDateStatus(citDue),
+    });
+  }
 
-  if (flags.pit) {
+  if (flags.pit && pit) {
     const pitDue = `${y}-03-31`;
     sections.push({
       id: "pit",
       label: "Personal Income Tax (PIT)",
       status: "computed",
-      total: Math.round(pitEst.estimatedAnnualPitNgn),
+      total: Math.round(pit.remainingPayable),
       items: [
-        {
-          label: "Chargeable income proxy (annual)",
-          amount: Math.round(pitEst.chargeableIncomeProxyAnnualNgn),
-        },
-        {
-          label: "Estimated annual PIT",
-          amount: Math.round(pitEst.estimatedAnnualPitNgn),
-        },
+        { label: "Gross income", amount: Math.round(pit.grossIncome) },
+        { label: "Capital allowance", amount: Math.round(pit.capitalAllowance) },
+        { label: "Total reliefs", amount: Math.round(pit.totalReliefs) },
+        { label: "Chargeable income", amount: Math.round(pit.chargeableIncome) },
+        { label: "PIT liability", amount: Math.round(pit.pitLiability) },
+        { label: "PAYE credits", amount: Math.round(pit.payeCredits) },
+        { label: "WHT credits", amount: Math.round(pit.whtCredits) },
+        { label: "Remaining payable", amount: Math.round(pit.remainingPayable) },
       ],
       dueDate: pitDue,
       dueDateStatus: dueDateStatus(pitDue),
@@ -561,9 +475,7 @@ export async function getClientTaxLiability(linkedUserId: string, year: number) 
 
   const total = sections.reduce((s, sec) => s + sec.total, 0);
 
-  const deductibleApprox = Math.round(
-    expenses.reduce((s, e) => s + decimalToNumber(e.totalAmount), 0),
-  );
+  const deductibleApprox = Math.round(books.expenses);
   const insight =
     deductibleApprox > 0
       ? `Book expenses of about ${formatNgnShort(deductibleApprox)} reduce taxable profit before CIT/PIT estimates. VAT/WHT follow sales and service bases in-range.`
@@ -619,26 +531,26 @@ export async function getClientRevenueAnalytics(
 
   const [sales, prevSales] = await Promise.all([
     prisma.sale.findMany({
-      where: { userId: linkedUserId, saleDate: { gte: start, lte: end } },
+      where: liveSaleWhere(linkedUserId, { gte: start, lte: end }),
     }),
     prisma.sale.findMany({
-      where: { userId: linkedUserId, saleDate: { gte: prevStart, lte: prevEnd } },
+      where: liveSaleWhere(linkedUserId, { gte: prevStart, lte: prevEnd }),
     }),
   ]);
 
   const total = Math.round(
-    sales.reduce((s, x) => s + decimalToNumber(x.totalAmount), 0),
+    sales.reduce((s, x) => s + decimalToNumber(x.amount), 0),
   );
 
   const byCat: Record<string, number> = {};
   const prevByCat: Record<string, number> = {};
   for (const s of sales) {
     const c = s.category?.trim() || "Uncategorized";
-    byCat[c] = (byCat[c] ?? 0) + decimalToNumber(s.totalAmount);
+    byCat[c] = (byCat[c] ?? 0) + decimalToNumber(s.amount);
   }
   for (const s of prevSales) {
     const c = s.category?.trim() || "Uncategorized";
-    prevByCat[c] = (prevByCat[c] ?? 0) + decimalToNumber(s.totalAmount);
+    prevByCat[c] = (prevByCat[c] ?? 0) + decimalToNumber(s.amount);
   }
 
   const categories = Object.entries(byCat)
@@ -659,7 +571,7 @@ export async function getClientRevenueAnalytics(
   for (const s of sales) {
     const name = s.customerName?.trim() || "Walk-in / unnamed";
     const cur = byCustomer.get(name) ?? { revenue: 0, transactions: 0 };
-    cur.revenue += decimalToNumber(s.totalAmount);
+    cur.revenue += decimalToNumber(s.amount);
     cur.transactions += 1;
     byCustomer.set(name, cur);
   }
@@ -676,7 +588,7 @@ export async function getClientRevenueAnalytics(
   for (const s of sales) {
     const label =
       s.itemName?.trim() || s.description?.trim() || "Sale";
-    byStream.set(label, (byStream.get(label) ?? 0) + decimalToNumber(s.totalAmount));
+    byStream.set(label, (byStream.get(label) ?? 0) + decimalToNumber(s.amount));
   }
   const topStreams = [...byStream.entries()]
     .map(([label, amount]) => ({ label, amount: Math.round(amount) }))
@@ -706,7 +618,7 @@ export async function getClientRevenueAnalytics(
           const t = s.saleDate.getTime();
           return t >= mStart.getTime() && t <= mEnd.getTime();
         })
-        .reduce((sum, s) => sum + decimalToNumber(s.totalAmount), 0),
+        .reduce((sum, s) => sum + decimalToNumber(s.amount), 0),
     );
     trend.push({
       month: `${monthNames[d.getMonth()]} ${d.getFullYear()}`,
@@ -750,24 +662,21 @@ export async function getClientExpenseIntelligence(
 
   const [expenses, prevExpenses, trendExpenses] = await Promise.all([
     prisma.expense.findMany({
-      where: { userId: linkedUserId, expenseDate: { gte: start, lte: end } },
+      where: liveExpenseWhere(linkedUserId, { gte: start, lte: end }),
     }),
     prisma.expense.findMany({
-      where: {
-        userId: linkedUserId,
-        expenseDate: { gte: prevStart, lte: prevEnd },
-      },
+      where: liveExpenseWhere(linkedUserId, { gte: prevStart, lte: prevEnd }),
     }),
     prisma.expense.findMany({
-      where: { userId: linkedUserId, expenseDate: { gte: trendStart, lte: end } },
+      where: liveExpenseWhere(linkedUserId, { gte: trendStart, lte: end }),
     }),
   ]);
 
   const total = Math.round(
-    expenses.reduce((s, e) => s + decimalToNumber(e.totalAmount), 0),
+    expenses.reduce((s, e) => s + decimalToNumber(e.amount), 0),
   );
   const prevTotal = prevExpenses.reduce(
-    (s, e) => s + decimalToNumber(e.totalAmount),
+    (s, e) => s + decimalToNumber(e.amount),
     0,
   );
 
@@ -775,11 +684,11 @@ export async function getClientExpenseIntelligence(
   const prevByCat: Record<string, number> = {};
   for (const e of expenses) {
     const c = e.category?.trim() || "Other";
-    byCat[c] = (byCat[c] ?? 0) + decimalToNumber(e.totalAmount);
+    byCat[c] = (byCat[c] ?? 0) + decimalToNumber(e.amount);
   }
   for (const e of prevExpenses) {
     const c = e.category?.trim() || "Other";
-    prevByCat[c] = (prevByCat[c] ?? 0) + decimalToNumber(e.totalAmount);
+    prevByCat[c] = (prevByCat[c] ?? 0) + decimalToNumber(e.amount);
   }
 
   const nonDeductibleCats = new Set<string>();
@@ -823,7 +732,7 @@ export async function getClientExpenseIntelligence(
         const t = e.expenseDate.getTime();
         return t >= mStart.getTime() && t <= mEnd.getTime();
       })
-      .reduce((s, e) => s + decimalToNumber(e.totalAmount), 0);
+      .reduce((s, e) => s + decimalToNumber(e.amount), 0);
     monthlyTrend.push({
       month: d.toLocaleString("en-US", { month: "short" }),
       amount: Math.round(monthTotal),
@@ -842,7 +751,7 @@ export async function getClientExpenseIntelligence(
       amount: 0,
       transactions: 0,
     };
-    cur.amount += decimalToNumber(e.totalAmount);
+    cur.amount += decimalToNumber(e.amount);
     cur.transactions += 1;
     cur.category = cat;
     byVendor.set(name, cur);

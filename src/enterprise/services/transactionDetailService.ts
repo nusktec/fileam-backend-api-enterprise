@@ -156,6 +156,8 @@ export const transactionDetailService = {
         date: formatYmd(sale.saleDate),
         description: sale.description,
         amount: decimalToNumber(sale.totalAmount),
+        vatAmount: decimalToNumber(sale.vatAmount),
+        baseAmount: decimalToNumber(sale.amount),
         type: "Income" as const,
         status: sale.status,
         category: sale.category,
@@ -181,6 +183,8 @@ export const transactionDetailService = {
       date: formatYmd(expense.expenseDate),
       description: expense.description,
       amount: decimalToNumber(expense.totalAmount),
+      vatAmount: decimalToNumber(expense.vatAmount),
+      baseAmount: decimalToNumber(expense.amount),
       type: "Expense" as const,
       status: expense.status,
       category: expense.category,
@@ -206,7 +210,7 @@ export const transactionDetailService = {
     const parsed = parseTransactionId(transactionId)!;
     const thread = await findCommentThread(clientUserId, parsed);
 
-    const [messageRows, unreadCount, legacyRows] = await Promise.all([
+    const [messageRows, unreadCount] = await Promise.all([
       thread
         ? prisma.transactionCommentMessage.findMany({
             where: { threadId: thread.id },
@@ -225,10 +229,6 @@ export const transactionDetailService = {
             },
           })
         : Promise.resolve(0),
-      prisma.enterpriseTransactionComment.findMany({
-        where: { clientUserId, transactionId: parsed.transactionId },
-        orderBy: { createdAt: "asc" },
-      }),
     ]);
 
     const authorNames = new Map<string, string>();
@@ -253,19 +253,6 @@ export const transactionDetailService = {
         attachmentName: m.attachmentName ?? null,
         attachmentType: m.attachmentType ?? null,
         createdAt: m.createdAt.toISOString(),
-      });
-    }
-    for (const r of legacyRows) {
-      messages.push({
-        id: `legacy-${r.id}`,
-        sender: "consultant" as const,
-        author: r.author,
-        text: r.text,
-        imageUrl: null,
-        attachmentUrl: null,
-        attachmentName: null,
-        attachmentType: null,
-        createdAt: r.createdAt.toISOString(),
       });
     }
     messages.sort((a, b) => a.createdAt.localeCompare(b.createdAt));
@@ -541,7 +528,13 @@ export const transactionDetailService = {
       }
     }
 
-    return items;
+    const { toSignedFileUrl } = await import("../../utils/signedFileUrl");
+    return Promise.all(
+      items.map(async (item) => ({
+        ...item,
+        fileUrl: await toSignedFileUrl(item.fileUrl),
+      })),
+    );
   },
 
   async getAuditLog(clientUserId: string, transactionId: string) {

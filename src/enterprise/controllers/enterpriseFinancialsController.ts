@@ -91,6 +91,7 @@ export async function getAllTransactions(
           | "finalized"
           | undefined,
         sortByField: sortByRaw as "date" | "amount" | "counterparty",
+        review: req.query.review ? String(req.query.review) : undefined,
       },
       req.linkedUserId,
     );
@@ -108,6 +109,7 @@ export async function getAllTransactions(
         limit: result.limit,
         totalPages,
         ...("stageCounts" in result ? { stageCounts: result.stageCounts } : {}),
+        ...("stageTotals" in result ? { stageTotals: result.stageTotals } : {}),
       }),
     );
   } catch {
@@ -165,8 +167,8 @@ export async function getProfitAndLoss(
   res: Response,
 ): Promise<void> {
   const companyId = req.companyId!;
-  const year = parsePlQueryInt(req.query.year);
-  const month = parsePlQueryInt(req.query.month);
+  const year = parsePlQueryInt(req.query.year ?? req.query.periodYear);
+  const month = parsePlQueryInt(req.query.month ?? req.query.periodMonth);
   const preset = req.query.preset
     ? String(req.query.preset)
     : undefined;
@@ -363,6 +365,11 @@ export async function uploadDocument(
     currency?: string;
     fileUrl?: string;
     invoiceId?: string;
+    vendor?: string;
+    vendorTin?: string;
+    invoiceNumber?: string;
+    vatAmount?: number;
+    subTotalExclVat?: number;
   };
   const documentDate = data.documentDate ? new Date(data.documentDate) : new Date();
   try {
@@ -374,6 +381,12 @@ export async function uploadDocument(
       currency: (data.currency ?? "USD").trim(),
       fileUrl: data.fileUrl?.trim() || undefined,
       invoiceId: data.invoiceId?.trim() || undefined,
+      vendor: data.vendor?.trim() || undefined,
+      vendorTin: data.vendorTin?.trim() || undefined,
+      invoiceNumber: data.invoiceNumber?.trim() || undefined,
+      vatAmount: data.vatAmount != null ? Number(data.vatAmount) : undefined,
+      subTotalExclVat:
+        data.subTotalExclVat != null ? Number(data.subTotalExclVat) : undefined,
     });
     if (!doc) {
       sendNotFound(res, "Company not found");
@@ -580,14 +593,18 @@ export async function listFinancialDocuments(
       sendNotFound(res, "Company not found");
       return;
     }
-    sendPaginated(
-      res,
-      "Financial documents",
-      result.data,
-      result.total,
-      result.page,
-      result.limit,
-    );
+    res.status(200).json({
+      success: true,
+      message: "Financial documents",
+      data: {
+        data: result.data,
+        total: result.total,
+        page: result.page,
+        limit: result.limit,
+        totalPages: Math.max(1, Math.ceil(result.total / result.limit)),
+        statusCounts: result.statusCounts,
+      },
+    });
   } catch {
     sendServerError(res, "Failed to list financial documents");
   }
@@ -956,5 +973,60 @@ export async function getClientExpenseIntelligenceInsight(
     sendResult(res, "Expense intelligence", data);
   } catch {
     sendServerError(res, "Failed to get expense intelligence");
+  }
+}
+
+export async function getFinancialNotes(
+  req: IRequest,
+  res: Response,
+): Promise<void> {
+  const linkedUserId = req.linkedUserId;
+  if (!linkedUserId) {
+    sendBadRequest(res, "Linked client required");
+    return;
+  }
+  try {
+    const { financialNotesService } = await import("../services/financialNotesService");
+    const data = await financialNotesService.list(
+      linkedUserId,
+      req.query.dateFrom ? String(req.query.dateFrom) : undefined,
+      req.query.dateTo ? String(req.query.dateTo) : undefined,
+    );
+    sendResult(res, "Financial statement notes", data);
+  } catch {
+    sendServerError(res, "Failed to get notes");
+  }
+}
+
+export async function postFinancialNotes(
+  req: IRequest,
+  res: Response,
+): Promise<void> {
+  const linkedUserId = req.linkedUserId;
+  if (!linkedUserId) {
+    sendBadRequest(res, "Linked client required");
+    return;
+  }
+  try {
+    const { financialNotesService } = await import("../services/financialNotesService");
+    const createdBy = req.user
+      ? `${req.user.firstName ?? ""} ${req.user.lastName ?? ""}`.trim() || req.user.id
+      : "consultant";
+    const data = await financialNotesService.create(
+      linkedUserId,
+      createdBy,
+      req.body ?? {},
+    );
+    sendCreated(res, "Note created", data);
+  } catch (error) {
+    if (error instanceof Error && "statusCode" in error) {
+      res.status(Number((error as { statusCode: number }).statusCode)).json({
+        success: false,
+        message: error.message,
+        data: null,
+      });
+      return;
+    }
+    sendServerError(res, "Failed to create note");
   }
 }

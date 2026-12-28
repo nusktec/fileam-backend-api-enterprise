@@ -153,6 +153,8 @@ function pushDoc(
   doc: VaultDocument,
   searchLower?: string,
 ): void {
+  const url = (doc.documentUrl ?? "").trim();
+  if (!url || /example\.com/i.test(url)) return;
   if (searchLower) {
     const hay = [
       doc.name,

@@ -183,9 +183,15 @@ async function utilisedInCit(
 export const capitalAllowanceScheduleService = {
   async getSchedule(clientUserId: string, yearRaw: unknown) {
     const year = parseTaxYear(yearRaw);
-    const stored = await prisma.capitalAllowanceSchedule.findUnique({
+    let stored = await prisma.capitalAllowanceSchedule.findUnique({
       where: { clientUserId_taxYear: { clientUserId, taxYear: year } },
     });
+    if (!stored) {
+      await this.regenerate(clientUserId, year).catch(() => undefined);
+      stored = await prisma.capitalAllowanceSchedule.findUnique({
+        where: { clientUserId_taxYear: { clientUserId, taxYear: year } },
+      });
+    }
     if (!stored) return null;
 
     const base = stored.payload as unknown as StoredSchedule;

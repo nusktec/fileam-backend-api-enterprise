@@ -140,7 +140,7 @@ export const generateFileKey = (folder: string, filename: string): string => {
   return `${folder}/${nameWithoutExt}-${timestamp}-${randomString}.${extension}`;
 };
 
-const DEFAULT_PRESIGNED_EXPIRY_SECONDS = 3600;
+const DEFAULT_PRESIGNED_EXPIRY_SECONDS = 15 * 60;
 
 export async function getPresignedUrl(
   key: string,

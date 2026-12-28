@@ -16,6 +16,10 @@ import {
   submitClientPitReturnHandler,
   listFilingTaxTypesHandler,
   updateFilingTaxTypesHandler,
+  completeFilingStepHandler,
+  uploadFilingProofHandler,
+  confirmFilingPaymentHandler,
+  markFilingCompliantHandler,
 } from "../controllers/enterpriseFilingsController";
 import {
   getFilingSteps,
@@ -47,6 +51,26 @@ router.patch(
   "/:filingId/steps/:stepId",
   ...enterpriseValidations.validateFilingIdParam,
   patchFilingStep,
+);
+router.post(
+  "/:filingId/complete-step",
+  ...enterpriseValidations.validateFilingIdParam,
+  completeFilingStepHandler,
+);
+router.post(
+  "/:filingId/proof",
+  ...enterpriseValidations.validateFilingIdParam,
+  uploadFilingProofHandler,
+);
+router.post(
+  "/:filingId/payment",
+  ...enterpriseValidations.validateFilingIdParam,
+  confirmFilingPaymentHandler,
+);
+router.post(
+  "/:filingId/compliant",
+  ...enterpriseValidations.validateFilingIdParam,
+  markFilingCompliantHandler,
 );
 router.get(
   "/:filingId/report",
