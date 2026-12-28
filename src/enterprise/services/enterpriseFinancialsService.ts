@@ -925,6 +925,8 @@ export const enterpriseFinancialsService = {
     const subTotalExclVat = new Decimal("8500.00");
     const vatCalculated = new Decimal("765.00");
     const totalWithVat = subTotalExclVat.add(vatCalculated);
+    const { assessVaultFile } = await import("../../utils/vaultFileType");
+    const fileType = assessVaultFile(doc.fileUrl).fileType;
     await prisma.enterpriseFinancialDocument.update({
       where: { id: fileId },
       data: {
@@ -938,7 +940,7 @@ export const enterpriseFinancialsService = {
         vatCalculated,
         totalWithVat,
         amount: totalWithVat,
-        format: "pdf",
+        format: fileType ?? doc.format ?? "pdf",
       },
     });
     return {

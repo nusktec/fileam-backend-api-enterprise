@@ -1,5 +1,6 @@
 import { Decimal } from "@prisma/client/runtime/library";
 import { prisma } from "../../config/database";
+import { countRecordsWithoutProof } from "../../utils/missingProof";
 
 function decimalToNumber(d: Decimal | null | undefined): number {
   if (d == null) return 0;
@@ -25,9 +26,16 @@ function utcDayStart(d: Date): Date {
   return new Date(Date.UTC(d.getFullYear(), d.getMonth(), d.getDate()));
 }
 
-export async function getComplianceStats(consultantUserId: string) {
+export async function getComplianceStats(
+  consultantUserId: string,
+  clientUserId?: string,
+) {
   const connections = await prisma.consultantConnection.findMany({
-    where: { consultantUserId, status: "active" },
+    where: {
+      consultantUserId,
+      status: "active",
+      ...(clientUserId ? { userId: clientUserId } : {}),
+    },
     select: { userId: true },
   });
   const clientUserIds = connections.map((c) => c.userId);
@@ -39,6 +47,7 @@ export async function getComplianceStats(consultantUserId: string) {
       overdueCount: 0,
       dueThisWeek: 0,
       amountDue: 0,
+      recordsWithoutProof: 0,
     };
   }
 
@@ -87,6 +96,14 @@ export async function getComplianceStats(consultantUserId: string) {
     }
   }
 
+  const proof = await Promise.all(
+    clientUserIds.map((id) => countRecordsWithoutProof(id)),
+  );
+  const recordsWithoutProof = proof.reduce(
+    (sum, row) => sum + row.recordsWithoutProof,
+    0,
+  );
+
   return {
     pendingFilings,
     paymentDues,
@@ -94,6 +111,7 @@ export async function getComplianceStats(consultantUserId: string) {
     overdueCount,
     dueThisWeek,
     amountDue: Math.round(amountDue),
+    recordsWithoutProof,
   };
 }
 

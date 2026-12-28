@@ -52,7 +52,10 @@ export const s3Bucket = {
 export const MEDIA_CONFIG = {
   ALLOWED_FILE_TYPES: [
     "image/jpeg",
+    "image/jpg",
+    "image/pjpeg",
     "image/png",
+    "image/x-png",
     "image/gif",
     "image/webp",
     "image/svg+xml",

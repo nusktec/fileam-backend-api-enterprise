@@ -11,7 +11,14 @@ export const getComplianceStats = async (
 ): Promise<void> => {
   try {
     const consultantUserId = getAuthUserId(req);
-    const stats = await complianceService.getComplianceStats(consultantUserId);
+    const clientId =
+      typeof req.query.clientId === "string" && req.query.clientId.trim()
+        ? req.query.clientId.trim()
+        : undefined;
+    const stats = await complianceService.getComplianceStats(
+      consultantUserId,
+      clientId,
+    );
     res
       .status(HttpStatusCode.OK)
       .json(outJson(true, "Compliance stats retrieved", stats));

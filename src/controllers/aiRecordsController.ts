@@ -6,6 +6,9 @@ import { salesService } from "../mobile/services/salesService";
 import { expensesService } from "../mobile/services/expensesService";
 import { filingsService } from "../mobile/services/filingsService";
 import { inventoryService } from "../mobile/services/inventoryService";
+import { evidenceVaultService } from "../mobile/services/evidenceVaultService";
+import { reportsService } from "../mobile/services/reportsService";
+import { countRecordsWithoutProof } from "../utils/missingProof";
 import { prisma } from "../config/database";
 import { parseDateRangeQuery } from "../utils/dateRangeQuery";
 import {
@@ -13,14 +16,21 @@ import {
   type ExpenseClass,
 } from "../constants/expenseClass";
 
-const RECORD_TYPES = ["sales", "expenses", "filings", "inventory"] as const;
+const RECORD_TYPES = [
+  "sales",
+  "expenses",
+  "filings",
+  "inventory",
+  "docs",
+  "reports",
+] as const;
 type RecordType = (typeof RECORD_TYPES)[number];
 
 function isValidRecordType(t: string): t is RecordType {
   return RECORD_TYPES.includes(t as RecordType);
 }
 
-/** GET /ai/records?type=sales|expenses|filings - Fetch records by type. Client ID from X-Client-Id header. */
+/** GET /ai/records?type=sales|expenses|filings|inventory|docs|reports */
 export async function getRecords(
   req: IRequest,
   res: Response,
@@ -105,6 +115,45 @@ export async function getRecords(
         category: category || undefined,
         lowStockOnly,
       });
+    } else if (type === "docs") {
+      const documents = await evidenceVaultService.listDocuments(clientId, {
+        search: req.query.search as string | undefined,
+        category: req.query.category as string | undefined,
+        dateFrom: dr.range.dateFrom,
+        dateTo: dr.range.dateTo,
+      });
+      const proof = await countRecordsWithoutProof(
+        clientId,
+        dr.range.dateFrom || dr.range.dateTo
+          ? {
+              gte: dr.range.dateFrom ?? new Date(0),
+              lte: dr.range.dateTo ?? new Date(),
+            }
+          : undefined,
+      );
+      const start = (page - 1) * limit;
+      data = {
+        data: documents.slice(start, start + limit),
+        total: documents.length,
+        page,
+        limit,
+        totalPages: Math.max(1, Math.ceil(documents.length / limit)),
+        recordsWithoutProof: proof.recordsWithoutProof,
+      };
+    } else if (type === "reports") {
+      data = await reportsService.list(
+        clientId,
+        {
+          reportType: (req.query.reportType as string | undefined)?.trim() || undefined,
+        },
+        {
+          page,
+          limit,
+          sortOrder,
+          dateFrom: dr.range.dateFrom,
+          dateTo: dr.range.dateTo,
+        },
+      );
     } else {
       data = await filingsService.list(
         clientId,
@@ -157,9 +206,10 @@ export async function updateRecord(
   }
 
   const recordType = type.toLowerCase();
-  if (!isValidRecordType(recordType)) {
+  const writable = ["sales", "expenses", "filings"] as const;
+  if (!writable.includes(recordType as (typeof writable)[number])) {
     res.status(HttpStatusCode.BAD_REQUEST).json(
-      outJson(false, `Invalid type. Must be one of: ${RECORD_TYPES.join(", ")}`, null),
+      outJson(false, `Invalid type. Must be one of: ${writable.join(", ")}`, null),
     );
     return;
   }

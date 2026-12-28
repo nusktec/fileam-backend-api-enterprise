@@ -14,6 +14,7 @@ import {
   parsePositiveInt,
   periodBounds,
 } from "../utils";
+import { countRecordsWithoutProof } from "../../../utils/missingProof";
 
 type GroupName = "Assets" | "Liabilities" | "Income" | "Expenses";
 
@@ -73,8 +74,7 @@ export const featuresLedgerService = {
     const bounds = periodBounds(year, month);
     const finalized = await finalizedReferenceIds(clientUserId);
 
-    const [openingRows, periodRows, salesMissingEvidence, expensesMissingEvidence] =
-      await Promise.all([
+    const [openingRows, periodRows, proof] = await Promise.all([
         prisma.ledgerEntry.findMany({
           where: {
             transaction: {
@@ -109,21 +109,9 @@ export const featuresLedgerService = {
             },
           },
         }),
-        prisma.sale.count({
-          where: {
-            userId: clientUserId,
-            undoAt: null,
-            evidenceVaultId: null,
-            saleDate: { gte: bounds.start, lte: bounds.end },
-          },
-        }),
-        prisma.expense.count({
-          where: {
-            userId: clientUserId,
-            undoAt: null,
-            receiptUrl: null,
-            expenseDate: { gte: bounds.start, lte: bounds.end },
-          },
+        countRecordsWithoutProof(clientUserId, {
+          gte: bounds.start,
+          lte: bounds.end,
         }),
       ]);
 
@@ -209,7 +197,7 @@ export const featuresLedgerService = {
       return { name, normal, accounts };
     });
 
-    const evidenceGaps = salesMissingEvidence + expensesMissingEvidence;
+    const evidenceGaps = proof.recordsWithoutProof;
     const checkedAt = new Date();
     await prisma.enterpriseLedgerIntegrityCheck.upsert({
       where: {

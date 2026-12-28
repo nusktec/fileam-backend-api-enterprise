@@ -3,6 +3,10 @@ import { prisma } from "../../config/database";
 import { monthDateRangeUtc } from "../../utils/dateRangeQuery";
 import { liveExpenseWhere, liveSaleWhere } from "../../utils/liveBookQuery";
 import {
+  expenseMissingProofWhere,
+  saleMissingProofWhere,
+} from "../../utils/missingProof";
+import {
   completionFromChecks,
   filingReadinessChecks,
   isFabricatedSubmissionReference,
@@ -82,15 +86,11 @@ async function fetchPeriodEvidenceCompliance(
   missingExpensesWithoutReceipt: MissingEvidenceExpenseRow[];
 }> {
   const { start, end } = monthDateRangeUtc(year, month);
-  const liveSalePeriod = liveSaleWhere(userId, { gte: start, lte: end });
-  const liveExpensePeriod = liveExpenseWhere(userId, { gte: start, lte: end });
-  const gapWhere = {
-    ...liveSalePeriod,
-    documentUrl: null,
-    evidenceVaultId: null,
-    receiptUrl: null,
-  };
-  const expGapWhere = { ...liveExpensePeriod, receiptUrl: null };
+  const period = { gte: start, lte: end };
+  const liveSalePeriod = liveSaleWhere(userId, period);
+  const liveExpensePeriod = liveExpenseWhere(userId, period);
+  const gapWhere = saleMissingProofWhere(userId, period);
+  const expGapWhere = expenseMissingProofWhere(userId, period);
   /** Rows returned under this cap; totals may be higher (`listTruncated` on API). */
   const listLimit = 100;
 

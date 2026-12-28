@@ -14,6 +14,7 @@ import {
   saleLinkedRecordDocumentId,
   taxLinkedRecordDocumentId,
 } from "../../constants/evidenceVault";
+import { assessVaultFile } from "../../utils/vaultFileType";
 
 function decimalToNumber(d: Decimal | null | undefined): number {
   if (d == null) return 0;
@@ -43,6 +44,10 @@ export type VaultDocument = {
   uploadedBy: string;
   uploadedDate: Date;
   linkedDocumentCreationDate: Date | null;
+  mimeType?: string | null;
+  fileType?: string | null;
+  issue_type?: string | null;
+  recommendation?: string | null;
 };
 
 export type VaultRecord = {
@@ -177,7 +182,14 @@ function pushDoc(
   );
   if (seen.has(key)) return;
   seen.add(key);
-  docs.push(doc);
+  const file = assessVaultFile(doc.documentUrl);
+  docs.push({
+    ...doc,
+    mimeType: file.mimeType,
+    fileType: file.fileType,
+    issue_type: file.issue_type,
+    recommendation: file.recommendation,
+  });
 }
 
 type ResolvedLink = {

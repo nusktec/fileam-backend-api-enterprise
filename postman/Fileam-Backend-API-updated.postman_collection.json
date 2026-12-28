@@ -1,7 +1,7 @@
 {
   "info": {
     "name": "Fileam Backend API (Updated)",
-    "description": "Fileam Backend API. Payment & ledger (payment_and_account_movement_logic.pdf): Cash -> PAID on create, posts to Cash; Transfer/Card -> IN_PROGRESS on create (AR/AP only, no bank movement); confirm via PATCH .../payment-status with {\"status\":\"PAID\",\"bankCode\":\"...\"} (bankCode optional \u2014 omit to post to aggregate BANK ledger; when provided must be a registered bank account). Card without bankCode -> CARD_SETTLEMENT. Transfer without bankCode -> BANK. settlementBankCode returned on sales/expenses when set. invoiceAmountPaid = { total, items:[{amount,paymentType,bankCode?}] } \u2014 bankCode optional on all line types. Bulk sales/expenses: default Transfer -> PAID on create (posts to Bank). Single create: Cash -> PAID; Transfer/Card -> IN_PROGRESS; Invoice -> Pending. PATCH update syncs ledger (reverses confirm/collections when needed). VAT-inclusive: Base = Total / 1.075, VAT = Total - Base.\n\nPurchase / VAT tags (optional, additive): expenses accept purchaseOrigin (local|import|unknown, default unknown), purchaseKind (goods|inventory_item|service|fixed_asset, default service), vatTag (vatable|zero_rated|exempt). Sales accept vatTag. vatInclusive remains the boolean; vatTag on list/detail is the classification string (inferred vatable/exempt when omitted). GET /mobile/expenses/summary returns a full category breakdown (expanding list topCategories). GET /mobile/inventory/summary?start=YYYY-MM-DD&end=YYYY-MM-DD returns opening/closing rawMaterials, workInProgress, finishedGoods, total as decimal strings (NGN). Asset purchase/sale and inventory add/restock/sell sync into /expenses and /sales without a second cash/bank journal when the source already posted.\n\nTax filings (mobile): 12-step workspace on tax_payables \u2014 GET/PUT /filings/{vat|wht|pit|cit}/workspace, confirm-computation, validate (TaxGPT), generate-documents, package; POST /filings/{id}/complete (step 12). Pending workspaces appear in GET /filings with completionPercent from currentStep/12. PIT/CIT: POST /pit|cit/draft for reliefs/adjustments; calculation honours draft + frozen snapshot. VAT: inputVatBroughtForward from prior month credit; WHT schedule from beneficiary PAYMENT rows. Submit all types accepts submissionReference. Reports: PIT Return Summary, CIT Return Summary added. VAT/WHT monthly; PIT annual (due 31 Mar); CIT annual NTA 2025 (due 30 Jun, periodMonth=12). Beneficiaries outbound WHT ledger (7 routes under /mobile/beneficiaries). Filing list/detail returns computation snapshot for PIT/CIT; periodLabel is year-only for PIT/CIT.\n\nAssets summary: totalAssetValue = currentAssets + netNonCurrentAssets; non-current includes purchaseCost, accumulatedDepreciation, netNonCurrentAssets.\n\nFinancial Position: GET /mobile/financial-position \u2014 category names match Asset/Liability modules (non-current assets: Vehicle, Computer & IT, Machinery, Furniture, Buildings, Software Licences, Land, Others; current liabilities: Accounts Payable, Tax Payable, Salaries Payable, Pension Payable, NHF Payable, Interest Payable, Short-term Loans; no PPE / Intangible Assets / Payroll Payable rollups). Liability reporting (6): GET /mobile/liability/summary|dashboard|current-liabilities|non-current-liabilities|accounts-payable|cash-flow-impact. Liability register: POST/GET /mobile/liabilities, GET /mobile/liabilities/{liabilityId}. Liability register: POST/GET /mobile/liabilities, GET /mobile/liabilities/{liabilityId}. Repayments: GET /mobile/liabilities/repayments (all), GET /mobile/liabilities/repayments/{repaymentId}, POST/GET /mobile/liabilities/{liabilityId}/repayments (per liability). AP = Invoice/Pay Later only (Salary excluded); tax outstanding after remittances; shared totals with financial-position.\n\nEvidence Vault categories: Sales-Transactions | Purchase-Invoices | Expense-Transactions | Assets | Payroll | Tax-Filings | Bank-Statement-Analysis | Accounts-Receivable | Accounts-Payable | Inventory-Transactions | Ledger-Watch-Findings. List returns totalDocuments; POST /documents uses linkedRecord (e.g. sale-{uuid}); uploadedBy is a string (optional on create; defaults to business name; auto evidence uses business name). GET /records/{category} for linkable records.\n\nCustomer Directory: POST/PATCH/GET /mobile/customers, GET /mobile/customers/dashboard, POST .../documents \u2014 phone and TIN unique per user (409 DUPLICATE_CONTACT on duplicate). Supplier Directory: POST/PATCH/GET /mobile/suppliers, GET /mobile/suppliers/dashboard, POST .../documents \u2014 same phone/TIN uniqueness rules. Payers (Customers & Payers PDF): POST/GET/PATCH /mobile/payers, transactions, receivables, invoice payments, documents \u2014 envelope { data }. Employers (PIT profile PDF): POST/GET/PATCH/DELETE /mobile/employers, GET .../income-history (auto-generated from remuneration; no manual POST), documents \u2014 taxComputation with NRS bands (no CRA). Beneficiaries (outbound WHT PDF): POST/GET/PATCH /mobile/beneficiaries, transactions, remit, documents. Directory linking: POST /mobile/sales, /mobile/expenses, /mobile/inventory/sell accept customer:{id,name} / supplier:{id,name}. Prepayments: POST/GET/PATCH /mobile/prepayments, assign-consultant, evidence, cancel; GET /mobile/assets/current-assets includes prepayments section. Enterprise Asset Management: /api/v1/enterprise/clients/:clientId/assets (pending, approve/return/expense, register, depreciation-schedule, history, reports, downloads).\n\nApp version (no auth): GET /mobile/app/version?platform=ios|android&version=x.y.z \u2014 forceUpdate when client is below MOBILE_*_MIN_VERSION; updateAvailable when below MOBILE_*_LATEST_VERSION. Configure via MOBILE_IOS_* / MOBILE_ANDROID_* / MOBILE_FORCE_UPDATE_MESSAGE env vars.\n\nPAYE (Universal Nigeria PAYE Formula 2026): AGI = 12\u00d7(basic+housing+transport+meal+otherAllowances+otherTaxableIncome); pension 8% on basic+housing+transport; NHF 2.5% of basic; NHIS monthly\u00d712; rent relief MIN(20%\u00d7annualRent, \u20a6500k); otherAllowableDeductions (annual). Tax dashboard PAYE sums /employees first; employmentGrossSalaryMonthly is legacy fallback only.\n\nBusiness profile & tax eligibility: GET/PUT /mobile/user/business-profile \u2014 sector, totalFixedAssets, annualGrossTurnover (NGN JSON numbers), professionalService (boolean|null) or providesProfessionalServices (YES|NO|NOT_SURE), primaryBusinessActivity; partial PUT (omitted keys unchanged, JSON null clears). GET /mobile/user/tax-eligibility-profile \u2014 CIT/VAT classifications. CIT small/large inputs: fixed assets from registered assets on books when present, else signup totalFixedAssets; turnover from signup annualGrossTurnover until business is 12+ months old with sales/expense transactions, then trailing-12-month sales (eligibility) or annual sales for filing year (CIT calculation). taxEligibility.inputs.turnoverSource: profile | books | transactions. Onboarding POST \u2026/step/business-details accepts same optional LTD/tax fields. Tax computation cit/vat blocks include citClassification and vatClassification from eligibility engine.\n\nPayroll, Assets, Liability, Financial Position and AI evidence-vault live under Mobile / AI Service.\n\nEnterprise Features Spec *: /enterprise/ledger, /sync/*, /transactions (+pipelineStage), /audit-trail, /health-score, /tax-optimizer/{snapshot,start,poll}, /tax-computation/:clientId/assumptions, /auth/sessions. Existing financials transactions also return pipelineStage.",
+    "description": "Fileam Backend API. Payment & ledger (payment_and_account_movement_logic.pdf): Cash -> PAID on create, posts to Cash; Transfer/Card -> IN_PROGRESS on create (AR/AP only, no bank movement); confirm via PATCH .../payment-status with {\"status\":\"PAID\",\"bankCode\":\"...\"} (bankCode optional \u2014 omit to post to aggregate BANK ledger; when provided must be a registered bank account). Card without bankCode -> CARD_SETTLEMENT. Transfer without bankCode -> BANK. settlementBankCode returned on sales/expenses when set. invoiceAmountPaid = { total, items:[{amount,paymentType,bankCode?}] } \u2014 bankCode optional on all line types. Bulk sales/expenses: default Transfer -> PAID on create (posts to Bank). Single create: Cash -> PAID; Transfer/Card -> IN_PROGRESS; Invoice -> Pending. PATCH update syncs ledger (reverses confirm/collections when needed). VAT-inclusive: Base = Total / 1.075, VAT = Total - Base.\n\nPurchase / VAT tags (optional, additive): expenses accept purchaseOrigin (local|import|unknown, default unknown), purchaseKind (goods|inventory_item|service|fixed_asset, default service), vatTag (vatable|zero_rated|exempt). Sales accept vatTag. vatInclusive remains the boolean; vatTag on list/detail is the classification string (inferred vatable/exempt when omitted). GET /mobile/expenses/summary returns a full category breakdown (expanding list topCategories). GET /mobile/inventory/summary?start=YYYY-MM-DD&end=YYYY-MM-DD returns opening/closing rawMaterials, workInProgress, finishedGoods, total as decimal strings (NGN). Asset purchase/sale and inventory add/restock/sell sync into /expenses and /sales without a second cash/bank journal when the source already posted.\n\nTax filings (mobile): 12-step workspace on tax_payables \u2014 GET/PUT /filings/{vat|wht|pit|cit}/workspace, confirm-computation, validate (TaxGPT), generate-documents, package; POST /filings/{id}/complete (step 12). Pending workspaces appear in GET /filings with completionPercent from currentStep/12. PIT/CIT: POST /pit|cit/draft for reliefs/adjustments; calculation honours draft + frozen snapshot. VAT: inputVatBroughtForward from prior month credit; WHT schedule from beneficiary PAYMENT rows. Submit all types accepts submissionReference. Reports: PIT Return Summary, CIT Return Summary added. VAT/WHT monthly; PIT annual (due 31 Mar); CIT annual NTA 2025 (due 30 Jun, periodMonth=12). Beneficiaries outbound WHT ledger (7 routes under /mobile/beneficiaries). Filing list/detail returns computation snapshot for PIT/CIT; periodLabel is year-only for PIT/CIT.\n\nAssets summary: totalAssetValue = currentAssets + netNonCurrentAssets; non-current includes purchaseCost, accumulatedDepreciation, netNonCurrentAssets.\n\nFinancial Position: GET /mobile/financial-position \u2014 category names match Asset/Liability modules (non-current assets: Vehicle, Computer & IT, Machinery, Furniture, Buildings, Software Licences, Land, Others; current liabilities: Accounts Payable, Tax Payable, Salaries Payable, Pension Payable, NHF Payable, Interest Payable, Short-term Loans; no PPE / Intangible Assets / Payroll Payable rollups). Liability reporting (6): GET /mobile/liability/summary|dashboard|current-liabilities|non-current-liabilities|accounts-payable|cash-flow-impact. Liability register: POST/GET /mobile/liabilities, GET /mobile/liabilities/{liabilityId}. Liability register: POST/GET /mobile/liabilities, GET /mobile/liabilities/{liabilityId}. Repayments: GET /mobile/liabilities/repayments (all), GET /mobile/liabilities/repayments/{repaymentId}, POST/GET /mobile/liabilities/{liabilityId}/repayments (per liability). AP = Invoice/Pay Later only (Salary excluded); tax outstanding after remittances; shared totals with financial-position.\n\nEvidence Vault categories: Sales-Transactions | Purchase-Invoices | Expense-Transactions | Assets | Payroll | Tax-Filings | Bank-Statement-Analysis | Accounts-Receivable | Accounts-Payable | Inventory-Transactions | Ledger-Watch-Findings. List returns totalDocuments; POST /documents uses linkedRecord (e.g. sale-{uuid}); uploadedBy is a string (optional on create; defaults to business name; auto evidence uses business name). GET /records/{category} for linkable records.\n\nCustomer Directory: POST/PATCH/GET /mobile/customers, GET /mobile/customers/dashboard, POST .../documents \u2014 phone and TIN unique per user (409 DUPLICATE_CONTACT on duplicate). Supplier Directory: POST/PATCH/GET /mobile/suppliers, GET /mobile/suppliers/dashboard, POST .../documents \u2014 same phone/TIN uniqueness rules. Payers (Customers & Payers PDF): POST/GET/PATCH /mobile/payers, transactions, receivables, invoice payments, documents \u2014 envelope { data }. Employers (PIT profile PDF): POST/GET/PATCH/DELETE /mobile/employers, GET .../income-history (auto-generated from remuneration; no manual POST), documents \u2014 taxComputation with NRS bands (no CRA). Beneficiaries (outbound WHT PDF): POST/GET/PATCH /mobile/beneficiaries, transactions, remit, documents. Directory linking: POST /mobile/sales, /mobile/expenses, /mobile/inventory/sell accept customer:{id,name} / supplier:{id,name}. Prepayments: POST/GET/PATCH /mobile/prepayments, assign-consultant, evidence, cancel; GET /mobile/assets/current-assets includes prepayments section. Enterprise Asset Management: /api/v1/enterprise/clients/:clientId/assets (pending, approve/return/expense, register, depreciation-schedule, history, reports, downloads).\n\nApp version (no auth): GET /mobile/app/version?platform=ios|android&version=x.y.z \u2014 forceUpdate when client is below MOBILE_*_MIN_VERSION; updateAvailable when below MOBILE_*_LATEST_VERSION. Configure via MOBILE_IOS_* / MOBILE_ANDROID_* / MOBILE_FORCE_UPDATE_MESSAGE env vars.\n\nPAYE (Universal Nigeria PAYE Formula 2026): AGI = 12\u00d7(basic+housing+transport+meal+otherAllowances+otherTaxableIncome); pension 8% on basic+housing+transport; NHF 2.5% of basic; NHIS monthly\u00d712; rent relief MIN(20%\u00d7annualRent, \u20a6500k); otherAllowableDeductions (annual). Tax dashboard PAYE sums /employees first; employmentGrossSalaryMonthly is legacy fallback only.\n\nBusiness profile & tax eligibility: GET/PUT /mobile/user/business-profile \u2014 sector, totalFixedAssets, annualGrossTurnover (NGN JSON numbers), professionalService (boolean|null) or providesProfessionalServices (YES|NO|NOT_SURE), primaryBusinessActivity; partial PUT (omitted keys unchanged, JSON null clears). GET /mobile/user/tax-eligibility-profile \u2014 CIT/VAT classifications. CIT small/large inputs: fixed assets from registered assets on books when present, else signup totalFixedAssets; turnover from signup annualGrossTurnover until business is 12+ months old with sales/expense transactions, then trailing-12-month sales (eligibility) or annual sales for filing year (CIT calculation). taxEligibility.inputs.turnoverSource: profile | books | transactions. Onboarding POST \u2026/step/business-details accepts same optional LTD/tax fields. Tax computation cit/vat blocks include citClassification and vatClassification from eligibility engine.\n\nPayroll, Assets, Liability, Financial Position and AI evidence-vault live under Mobile / AI Service.\n\nEnterprise Features Spec *: /enterprise/ledger, /sync/*, /transactions (+pipelineStage), /audit-trail, /health-score, /tax-optimizer/{snapshot,start,poll}, /tax-computation/:clientId/assumptions, /auth/sessions. Existing financials transactions also return pipelineStage.\n\nEnterprise spec: disconnected clients return 403. P&L, profitability, tax computation, reports, tax adjustments, optimizer snapshot, trial balance and ledger share one books figure (VAT excluded, payroll and depreciation included). PIT for individuals, CIT only for companies (0% small companies). PAYE applies whenever there is payroll and is due on the 10th. Reports accept dateFrom/dateTo or periodYear/periodMonth and return period { from, to, label }. Files use signed links that expire in about 15 minutes. GET /enterprise/ledger/pdf and financials notes are live.",
     "schema": "https://schema.getpostman.com/json/collection/v2.1.0/collection.json"
   },
   "variable": [
@@ -15,7 +15,7 @@
     },
     {
       "key": "baseUrl",
-      "value": "http://localhost:3000"
+      "value": "http://localhost:5000"
     },
     {
       "key": "clientId",
@@ -425,6 +425,15 @@
     {
       "key": "teamMemberId",
       "value": ""
+    },
+    {
+      "key": "evidenceId",
+      "value": "",
+      "description": "Client evidence vault document id for GET /enterprise/clients/:clientId/evidence/:id"
+    },
+    {
+      "key": "noteId",
+      "value": ""
     }
   ],
   "event": [
@@ -445,6 +454,8 @@
           "} else if (url.includes('/mobile/onboarding/') && (url.includes('step/password') || url.includes('profile'))) {",
           "  const t = pm.collectionVariables.get('onboardingToken');",
           "  if (t) pm.request.headers.upsert({ key: 'Authorization', value: 'Bearer ' + t });",
+          "} else if (url.includes('/media/signed')) {",
+          "  pm.request.headers.remove('Authorization');",
           "} else if (url.includes('/public/account-deletion')) {",
           "  pm.request.headers.remove('Authorization');",
           "} else if (url.includes('/invitations/') && (url.includes('/accept/') || url.includes('/decline/'))) {",
@@ -1430,7 +1441,22 @@
               "request": {
                 "method": "POST",
                 "url": "{{baseUrl}}/api/v{{apiVersion}}/mobile/sales/{{saleId}}/review",
-                "description": "No body. Sets review.status to pending. 200 if already pending (same message). Does not demote resolved. 400 if resolved, voided/reversed, or no active consultant. Success: status + message only (data null)."
+                "description": "Optional body note. Sets review.status to pending and notifies the consultant with a transaction link.",
+                "header": [
+                  {
+                    "key": "Content-Type",
+                    "value": "application/json"
+                  }
+                ],
+                "body": {
+                  "mode": "raw",
+                  "raw": "{ \"note\": \"Please review this sale.\" }",
+                  "options": {
+                    "raw": {
+                      "language": "json"
+                    }
+                  }
+                }
               }
             },
             {
@@ -1808,7 +1834,22 @@
               "request": {
                 "method": "POST",
                 "url": "{{baseUrl}}/api/v{{apiVersion}}/mobile/expenses/{{expenseId}}/review",
-                "description": "No body. Sets review.status to pending. 200 if already pending (same message). Does not demote resolved. 400 if resolved, voided/reversed, or no active consultant. Success: status + message only (data null)."
+                "description": "Optional body note. Sets review.status to pending and notifies the consultant with a transaction link.",
+                "header": [
+                  {
+                    "key": "Content-Type",
+                    "value": "application/json"
+                  }
+                ],
+                "body": {
+                  "mode": "raw",
+                  "raw": "{ \"note\": \"Please review this expense.\" }",
+                  "options": {
+                    "raw": {
+                      "language": "json"
+                    }
+                  }
+                }
               }
             },
             {
@@ -2778,7 +2819,7 @@
               "request": {
                 "method": "GET",
                 "url": "{{baseUrl}}/api/v{{apiVersion}}/mobile/tax-payables?page=1&limit=20&period={{bookPeriod}}&range=month&dateFrom={{listDateFrom}}&dateTo={{listDateTo}}",
-                "description": "Syncs books for filtered period before list. period=YYYY-MM + optional range=month|quarter|year (dateFrom/dateTo ignored when period set).\n\nBook period rules:\n\u2022 periodYear/periodMonth on each row = the book month (same as sale/expense dates), NOT the filing due date month.\n\u2022 filingDueDate for VAT/WHT/PAYE = 21st of the following month (Feb period \u2192 due Mar 21).\n\u2022 CIT/PIT rows use periodMonth 12 (annual) for the calendar year.\n\nResponse includes syncedBookPeriod { year, month } echoing the requested filter. Re-call after deploy to refresh rows that were stored with timezone-shifted dates."
+                "description": "Syncs books for filtered period before list. period=YYYY-MM + optional range=month|quarter|year (dateFrom/dateTo ignored when period set).\n\nBook period rules:\n\u2022 periodYear/periodMonth on each row = the book month (same as sale/expense dates), NOT the filing due date month.\n\u2022 filingDueDate for VAT/WHT = 21st of the following month; PAYE = 10th of the following month.\n\u2022 CIT/PIT rows use periodMonth 12 (annual) for the calendar year.\n\nResponse includes syncedBookPeriod { year, month } echoing the requested filter. Re-call after deploy to refresh rows that were stored with timezone-shifted dates."
               }
             },
             {
@@ -5814,7 +5855,8 @@
           "name": "View",
           "request": {
             "method": "GET",
-            "url": "{{baseUrl}}/api/v{{apiVersion}}/media/view?key=path/to/file"
+            "url": "{{baseUrl}}/api/v{{apiVersion}}/media/view?key=path/to/file",
+            "description": "Requires a signed token or an authenticated user allowed to see the file."
           }
         },
         {
@@ -5859,6 +5901,14 @@
             "method": "DELETE",
             "url": "{{baseUrl}}/api/v{{apiVersion}}/media?key={{mediaKey}}"
           }
+        },
+        {
+          "name": "Signed file",
+          "request": {
+            "method": "GET",
+            "url": "{{baseUrl}}/api/v{{apiVersion}}/media/signed?key={{mediaKey}}&exp=&sig=",
+            "description": "Signed link that expires in about 15 minutes. Issued only to users allowed to see that client. Paste key, exp and sig from a signed fileUrl. No Authorization header."
+          }
         }
       ]
     },
@@ -5898,7 +5948,8 @@
           "name": "Dashboard (Global)",
           "request": {
             "method": "GET",
-            "url": "{{baseUrl}}/api/v{{apiVersion}}/enterprise/dashboard"
+            "url": "{{baseUrl}}/api/v{{apiVersion}}/enterprise/dashboard",
+            "description": "Home Tax Due equals the sum of the same figure on active clients' dashboards."
           }
         },
         {
@@ -6452,7 +6503,8 @@
               "name": "Get stats",
               "request": {
                 "method": "GET",
-                "url": "{{baseUrl}}/api/v{{apiVersion}}/enterprise/compliance/stats"
+                "url": "{{baseUrl}}/api/v{{apiVersion}}/enterprise/compliance/stats?clientId={{clientId}}",
+                "description": "Includes overdueCount, dueThisWeek, amountDue, and recordsWithoutProof. recordsWithoutProof uses the same live sales-without-invoice and expenses-without-receipt count as filings and the AI vault. Optional clientId limits the stats to one connected client. VAT and WHT returns are created ahead of time."
               }
             },
             {
@@ -6523,7 +6575,7 @@
               "request": {
                 "method": "GET",
                 "url": "{{baseUrl}}/api/v{{apiVersion}}/enterprise/clients?q=&page=1&limit=20",
-                "description": "Clients for the consultant. q (name/email search), page (default 1), limit (default 20, max 100). Response: clients[], total, page, totalPages."
+                "description": "Clients for the consultant. Each row includes real vatStatus and taxTypesManaged. q, page, limit."
               }
             },
             {
@@ -6572,7 +6624,7 @@
                       "request": {
                         "method": "GET",
                         "url": "{{baseUrl}}/api/v{{apiVersion}}/enterprise/clients/{{clientId}}/details",
-                        "description": "client.taxPersona, solopreneurRegistration; taxPersonaGuidance (Nigerian UX tax lines)."
+                        "description": "Returns client tax persona, VAT classification, CIT classification, and rcNumber. business.vatStatus is Registered, Unregistered, or Pending. 403 when the client is not connected."
                       }
                     },
                     {
@@ -6580,7 +6632,7 @@
                       "request": {
                         "method": "GET",
                         "url": "{{baseUrl}}/api/v{{apiVersion}}/enterprise/clients/{{clientId}}/dashboard",
-                        "description": "Includes taxPersonaGuidance for linked mobile client. CIT uses the client's stored applicationCitRate when tax assumptions exist."
+                        "description": "Includes taxPersonaGuidance. CIT follows classification: individuals and small companies 0. 403 when the client is not connected."
                       }
                     },
                     {
@@ -6686,7 +6738,7 @@
                       "request": {
                         "method": "GET",
                         "url": "{{baseUrl}}/api/v{{apiVersion}}/enterprise/clients/{{clientId}}/tax-configuration",
-                        "description": "Returns tax type flags plus vatRegistrationStatus, applicationCitRate, and msmeExemptionEligible. Defaults: all flags false, vatRegistrationStatus not-registered, applicationCitRate 30, msmeExemptionEligible false."
+                        "description": "Returns tax type flags plus vatRegistrationStatus, applicationCitRate, and msmeExemptionEligible. Tax flags follow classification. applicationCitRate is individuals 0, small companies 0, other companies 30."
                       }
                     },
                     {
@@ -6704,7 +6756,7 @@
                           "raw": "{\"vat\":true,\"paye\":false,\"wht\":true,\"cit\":false,\"pit\":true,\"stampDuties\":false}"
                         },
                         "url": "{{baseUrl}}/api/v{{apiVersion}}/enterprise/clients/{{clientId}}/tax-configuration",
-                        "description": "Updates tax type flags. Response also includes vatRegistrationStatus, applicationCitRate, and msmeExemptionEligible from tax assumptions."
+                        "description": "Updates tax type flags. Response applicationCitRate follows classification: individuals 0, small companies 0, other companies 30."
                       }
                     },
                     {
@@ -6774,14 +6826,16 @@
                       "name": "Tax computation chart",
                       "request": {
                         "method": "GET",
-                        "url": "{{baseUrl}}/api/v{{apiVersion}}/enterprise/clients/{{clientId}}/tax-computation/chart"
+                        "url": "{{baseUrl}}/api/v{{apiVersion}}/enterprise/clients/{{clientId}}/tax-computation/chart",
+                        "description": "Monthly sales excluding VAT. totalTurnOver is that sales total and is used for the VAT threshold. Amounts use \u20a6."
                       }
                     },
                     {
                       "name": "Tax assumptions",
                       "request": {
                         "method": "GET",
-                        "url": "{{baseUrl}}/api/v{{apiVersion}}/enterprise/clients/{{clientId}}/tax-computation/assumptions"
+                        "url": "{{baseUrl}}/api/v{{apiVersion}}/enterprise/clients/{{clientId}}/tax-computation/assumptions",
+                        "description": "applicationCitRate comes from classification: individuals 0, small companies 0, other companies 30."
                       }
                     },
                     {
@@ -6789,7 +6843,7 @@
                       "request": {
                         "method": "GET",
                         "url": "{{baseUrl}}/api/v{{apiVersion}}/enterprise/clients/{{clientId}}/tax-computation/pit?year=2026&month=2",
-                        "description": "GET response includes methodology (simplified Sixth Schedule estimator). Same query as other period-based tax GETs."
+                        "description": "Individuals: mobile PIT filing calculation \u2014 grossIncome, capitalAllowance, totalReliefs, chargeableIncome, bands[], pitLiability, payeCredits, whtCredits, remainingPayable. Companies: applicable false and zeros."
                       }
                     }
                   ]
@@ -6808,8 +6862,8 @@
                       "name": "Profit & Loss (month + year)",
                       "request": {
                         "method": "GET",
-                        "url": "{{baseUrl}}/api/v{{apiVersion}}/enterprise/clients/{{clientId}}/financials/profit-loss?year={{plYear}}&month={{plMonth}}",
-                        "description": "Single calendar month. Use {{plYear}} / {{plMonth}} or literals."
+                        "url": "{{baseUrl}}/api/v{{apiVersion}}/enterprise/clients/{{clientId}}/financials/profit-loss?periodYear={{plYear}}&periodMonth={{plMonth}}",
+                        "description": "periodYear + periodMonth (or year + month). Same statement lines as the full-year P&L."
                       }
                     },
                     {
@@ -6824,8 +6878,8 @@
                       "name": "Profit & Loss (full year)",
                       "request": {
                         "method": "GET",
-                        "url": "{{baseUrl}}/api/v{{apiVersion}}/enterprise/clients/{{clientId}}/financials/profit-loss?year={{plYear}}",
-                        "description": "year without month = Jan\u2013Dec for that year."
+                        "url": "{{baseUrl}}/api/v{{apiVersion}}/enterprise/clients/{{clientId}}/financials/profit-loss?periodYear={{plYear}}",
+                        "description": "periodYear (or year) without month = Jan\u2013Dec. Returns the full statement: costOfSales, grossProfit, payroll, depreciation, ebitda, otherIncome, profitBeforeTax, incomeTax { type, amount }, profitAfterTax, vatExcluded, and monthlyBreakdown[] with the same lines. period { from, to, label }."
                       }
                     },
                     {
@@ -6903,7 +6957,7 @@
                       "request": {
                         "method": "GET",
                         "url": "{{baseUrl}}/api/v{{apiVersion}}/enterprise/clients/{{clientId}}/financials/profitability/overview?year={{plYear}}",
-                        "description": "Year overview. Revenue is recorded sales. Cost of sales is expenses with expenseType COGS. Operating expenses are expenseType OPEX. Salaries (breakdown only, not deducted again) are ledger accounts 6110 and 6120. Depreciation and amortisation are ledger accounts 6240 and 6250, deducted after EBITDA. Interest is ledger account 7110 and is not also inside operating expenses. ebitda = gross profit less operating expenses. operatingMargin uses ebit. returnOnEquity = net profit / year-end ledger equity (n/a when equity is 0). healthScore comes from the health score page and can be null. taxExpense and citRate use the stored applicationCitRate (30 when no assumptions row exists)."
+                        "description": "Uses the same books profit as P&L. Tax expense follows classification (CIT or PIT)."
                       }
                     },
                     {
@@ -6940,15 +6994,15 @@
                       "request": {
                         "method": "GET",
                         "url": "{{baseUrl}}/api/v{{apiVersion}}/enterprise/clients/{{clientId}}/financials/documents?page=1&limit=20&sortOrder=DESC&dateFrom={{listDateFrom}}&dateTo={{listDateTo}}&status=&q=",
-                        "description": "Optional query: status (or legacy documentStatus) filters effective document status (documentStatus ?? processingStatus), e.g. clean, pending, processed, review, flagged. q searches vendor, invoice number, description, document type. Pagination: page, limit, sortBy=documentDate, sortOrder."
+                        "description": "Includes vendor, vendorTin/tin, invoiceNumber, vatAmount, signed fileUrl, and statusCounts. Pending documents return documentStatus."
                       }
                     },
                     {
                       "name": "Transactions",
                       "request": {
                         "method": "GET",
-                        "url": "{{baseUrl}}/api/v{{apiVersion}}/enterprise/clients/{{clientId}}/financials/transactions?page=1&limit=20&q=&type=&stage=&sortBy=date&sortDir=desc&dateFrom={{listDateFrom}}&dateTo={{listDateTo}}",
-                        "description": "q searches narration, counterparty and category. type: income|expense. stage: imported|reviewed|adjusted|finalized. sortBy: date|amount|counterparty (default date). sortDir: asc|desc (default desc). Response adds transactions[], totalPages and stageCounts (across the filtered dataset, ignoring stage)."
+                        "url": "{{baseUrl}}/api/v{{apiVersion}}/enterprise/clients/{{clientId}}/financials/transactions?page=1&limit=20&q=&type=&stage=&review=&sortBy=date&sortDir=desc&dateFrom={{listDateFrom}}&dateTo={{listDateTo}}",
+                        "description": "Each row includes vatAmount, baseAmount, category, real payment status, pipelineStage and review. review=pending filters flagged rows. Response includes stageCounts and stageTotals { count, netAmount }. Reversed records are omitted."
                       }
                     },
                     {
@@ -7062,10 +7116,10 @@
                         ],
                         "body": {
                           "mode": "raw",
-                          "raw": "{\"documentType\":\"Invoice\",\"documentDate\":\"2026-03-01\",\"amount\":0,\"currency\":\"NGN\",\"description\":\"Example\",\"fileUrl\":\"https://example.com/doc.pdf\"}"
+                          "raw": "{\"documentType\":\"Invoice\",\"documentDate\":\"2026-03-01\",\"amount\":21500,\"currency\":\"NGN\",\"description\":\"Example\",\"fileUrl\":\"https://example.com/doc.pdf\",\"vendor\":\"Acme Supplies\",\"vendorTin\":\"12345678-0001\",\"invoiceNumber\":\"INV-1001\",\"vatAmount\":1500,\"subTotalExclVat\":20000}"
                         },
                         "url": "{{baseUrl}}/api/v{{apiVersion}}/enterprise/clients/{{clientId}}/financials/documents/upload",
-                        "description": "Optional: add \"invoiceId\":\"{{invoiceId}}\" to link this file to an existing invoice (same client)."
+                        "description": "Stores vendor, vendorTin, invoiceNumber and VAT fields. Optional invoiceId links an existing invoice."
                       }
                     },
                     {
@@ -7203,7 +7257,7 @@
                       "request": {
                         "method": "GET",
                         "url": "{{baseUrl}}/api/v{{apiVersion}}/enterprise/clients/{{clientId}}/financials/documents/{{documentId}}",
-                        "description": "GET by id. uploadedBy is a plain string (same rules as list)."
+                        "description": "Includes vendorTin, invoiceNumber, VAT fields, signed fileUrl, and documentStatus (processingStatus when documentStatus is null)."
                       }
                     },
                     {
@@ -7211,7 +7265,7 @@
                       "request": {
                         "method": "GET",
                         "url": "{{baseUrl}}/api/v{{apiVersion}}/enterprise/clients/{{clientId}}/financials/documents/{{documentId}}/status",
-                        "description": "GET by id. uploadedBy is a plain string (same rules as list)."
+                        "description": "Returns documentStatus, falling back to processingStatus for pending uploads."
                       }
                     },
                     {
@@ -7219,7 +7273,7 @@
                       "request": {
                         "method": "GET",
                         "url": "{{baseUrl}}/api/v{{apiVersion}}/enterprise/clients/{{clientId}}/financials/documents/{{documentId}}/review",
-                        "description": "GET by id. uploadedBy is a plain string (same rules as list)."
+                        "description": "Returns subtotal without VAT, real VAT amount and rate, direction (income or expense), and vendorTin."
                       }
                     },
                     {
@@ -7354,6 +7408,48 @@
                         "method": "GET",
                         "url": "{{baseUrl}}/api/v{{apiVersion}}/enterprise/clients/{{clientId}}/financials/invoices/{{invoiceId}}/pdf"
                       }
+                    },
+                    {
+                      "name": "List financial notes",
+                      "request": {
+                        "method": "GET",
+                        "url": "{{baseUrl}}/api/v{{apiVersion}}/enterprise/clients/{{clientId}}/financials/notes?dateFrom=2026-01-01&dateTo=2026-12-31",
+                        "description": "Notes for the statement period. Each note returns id, createdBy, createdAt, section, lineItem, amount, dateFrom, dateTo, text."
+                      }
+                    },
+                    {
+                      "name": "Create financial note",
+                      "event": [
+                        {
+                          "listen": "test",
+                          "script": {
+                            "type": "text/javascript",
+                            "exec": [
+                              "var j=pm.response.json(); if(j.status&&j.data&&j.data.id){pm.collectionVariables.set('noteId',j.data.id);}"
+                            ]
+                          }
+                        }
+                      ],
+                      "request": {
+                        "method": "POST",
+                        "header": [
+                          {
+                            "key": "Content-Type",
+                            "value": "application/json"
+                          }
+                        ],
+                        "body": {
+                          "mode": "raw",
+                          "raw": "{\n  \"section\": \"profit\",\n  \"lineItem\": \"revenue\",\n  \"amount\": 100,\n  \"dateFrom\": \"2026-01-01\",\n  \"dateTo\": \"2026-12-31\",\n  \"text\": \"Revenue excludes VAT.\"\n}",
+                          "options": {
+                            "raw": {
+                              "language": "json"
+                            }
+                          }
+                        },
+                        "url": "{{baseUrl}}/api/v{{apiVersion}}/enterprise/clients/{{clientId}}/financials/notes",
+                        "description": "Body: section, lineItem, amount, dateFrom, dateTo, text. Returns id, createdBy, createdAt."
+                      }
                     }
                   ]
                 },
@@ -7364,7 +7460,8 @@
                       "name": "Stats",
                       "request": {
                         "method": "GET",
-                        "url": "{{baseUrl}}/api/v{{apiVersion}}/enterprise/clients/{{clientId}}/evidence-vault/stats"
+                        "url": "{{baseUrl}}/api/v{{apiVersion}}/enterprise/clients/{{clientId}}/evidence-vault/stats",
+                        "description": "Counts by the same categories the list uses, with real file sizes."
                       }
                     },
                     {
@@ -7382,7 +7479,8 @@
                       ],
                       "request": {
                         "method": "GET",
-                        "url": "{{baseUrl}}/api/v{{apiVersion}}/enterprise/clients/{{clientId}}/evidence-vault/documents?page=1&limit=20&dateFrom={{listDateFrom}}&dateTo={{listDateTo}}"
+                        "url": "{{baseUrl}}/api/v{{apiVersion}}/enterprise/clients/{{clientId}}/evidence-vault/documents?page=1&limit=20&dateFrom={{listDateFrom}}&dateTo={{listDateTo}}",
+                        "description": "Real files only, each once. Items include signed fileUrl, fileSize and mimeType. Unknown category returns 400."
                       }
                     },
                     {
@@ -7390,8 +7488,19 @@
                       "request": {
                         "method": "GET",
                         "url": "{{baseUrl}}/api/v{{apiVersion}}/enterprise/clients/{{clientId}}/evidence?category=&q=&page=1&limit=20",
-                        "description": "category: invoice|receipt|bank-statement|contract. q searches the document name. Paginated."
-                      }
+                        "description": "category: Sales-Transactions | Expense-Transactions | Tax-Filings | invoice | receipt | vatSchedules | whtCerts. Unknown category returns 400. Signed fileUrl, fileSize, mimeType."
+                      },
+                      "event": [
+                        {
+                          "listen": "test",
+                          "script": {
+                            "type": "text/javascript",
+                            "exec": [
+                              "var j=pm.response.json(); var d=j.data&&j.data.data; if(j.status&&d&&d.length>0){pm.collectionVariables.set('evidenceId',d[0].id);}"
+                            ]
+                          }
+                        }
+                      ]
                     },
                     {
                       "name": "Upload",
@@ -7466,6 +7575,45 @@
                         "method": "DELETE",
                         "url": "{{baseUrl}}/api/v{{apiVersion}}/enterprise/clients/{{clientId}}/evidence-vault/documents/{{documentId}}"
                       }
+                    },
+                    {
+                      "name": "Get client evidence",
+                      "request": {
+                        "method": "GET",
+                        "url": "{{baseUrl}}/api/v{{apiVersion}}/enterprise/clients/{{clientId}}/evidence/{{evidenceId}}",
+                        "description": "GET /enterprise/clients/:clientId/evidence/:id. Returns signed fileUrl, fileSize, mimeType. Run List client evidence first so {{evidenceId}} is set."
+                      }
+                    },
+                    {
+                      "name": "Link vault document",
+                      "request": {
+                        "method": "POST",
+                        "header": [
+                          {
+                            "key": "Content-Type",
+                            "value": "application/json"
+                          }
+                        ],
+                        "body": {
+                          "mode": "raw",
+                          "raw": "{\n  \"recordType\": \"sale\",\n  \"recordId\": \"{{saleId}}\"\n}",
+                          "options": {
+                            "raw": {
+                              "language": "json"
+                            }
+                          }
+                        },
+                        "url": "{{baseUrl}}/api/v{{apiVersion}}/enterprise/clients/{{clientId}}/evidence-vault/documents/{{documentId}}/link",
+                        "description": "Body: { recordType, recordId }. A matched receipt stops counting as missing proof."
+                      }
+                    },
+                    {
+                      "name": "List vault (unknown category)",
+                      "request": {
+                        "method": "GET",
+                        "url": "{{baseUrl}}/api/v{{apiVersion}}/enterprise/clients/{{clientId}}/evidence-vault/documents?category=not-a-category",
+                        "description": "Unknown category returns 400, never 500. vatSchedules and whtCerts map to Tax-Filings."
+                      }
                     }
                   ]
                 },
@@ -7492,7 +7640,7 @@
                       "request": {
                         "method": "POST",
                         "url": "{{baseUrl}}/api/v{{apiVersion}}/enterprise/clients/{{clientId}}/assets/{{assetId}}/approve",
-                        "description": "Transactional approve \u2192 register. Body: classification, useful_life_years, residual_value, depreciation_method (or amortisation_method for Software License), optional consultant_notes. Do not send classification Expense \u2014 use Classify as expense.",
+                        "description": "Posts nothing until approval. paymentAccount is required (CASH, BANK, or another ledger account). Capital allowance schedule is generated on approval. Reducing-balance closes at residual.",
                         "header": [
                           {
                             "key": "Content-Type",
@@ -7501,7 +7649,7 @@
                         ],
                         "body": {
                           "mode": "raw",
-                          "raw": "{\n  \"classification\": \"Vehicle\",\n  \"useful_life_years\": 5,\n  \"residual_value\": 50000,\n  \"depreciation_method\": \"straight-line\",\n  \"consultant_notes\": \"Approved after document review\"\n}"
+                          "raw": "{\n  \"classification\": \"Computer & IT\",\n  \"useful_life_years\": 5,\n  \"residual_value\": 50000,\n  \"depreciation_method\": \"reducing-balance\",\n  \"paymentAccount\": \"BANK\",\n  \"consultant_notes\": \"Approved after document review\"\n}"
                         }
                       }
                     },
@@ -7562,7 +7710,8 @@
                       "name": "List register **",
                       "request": {
                         "method": "GET",
-                        "url": "{{baseUrl}}/api/v{{apiVersion}}/enterprise/clients/{{clientId}}/assets/register?search="
+                        "url": "{{baseUrl}}/api/v{{apiVersion}}/enterprise/clients/{{clientId}}/assets/register?search=",
+                        "description": "Same source as pending and export. annual_depreciation is book depreciation; annual_capital_allowance is the allowance figure."
                       }
                     },
                     {
@@ -7595,7 +7744,7 @@
                       "request": {
                         "method": "GET",
                         "url": "{{baseUrl}}/api/v{{apiVersion}}/enterprise/clients/{{clientId}}/assets/register/export?format=pdf",
-                        "description": "format=pdf|excel"
+                        "description": "format=pdf|excel. excel returns a real .xlsx file."
                       }
                     },
                     {
@@ -7665,7 +7814,7 @@
                       }
                     }
                   ],
-                  "description": "Enterprise Asset Management under /enterprise/clients/:clientId/assets.\n\nFacade over mobile Asset + AssetHistory (clientId = linked mobile user).\n\u2022 GET /pending?status=pending|approved|returned\n\u2022 GET /pending/:assetId\n\u2022 POST /:assetId/approve \u2014 classification + useful_life_years + residual_value + depreciation/amortisation_method (do NOT use Expense here)\n\u2022 POST /:assetId/return \u2014 body { reason }\n\u2022 POST /:assetId/expense \u2014 classify as expense (excluded from register)\n\u2022 GET|PATCH /register[/:assetId] \u2014 NBV fields server-computed; PATCH requires reason_for_change\n\u2022 GET /register/export?format=pdf|excel\n\u2022 GET /:assetId/depreciation-schedule\n\u2022 GET /history?asset_id=&event_type=&page=&per_page=\n\u2022 POST /reports/generate \u2014 report_type + format\n\u2022 GET /downloads/:downloadId\nnotification_sent is always false until a push queue exists."
+                  "description": "Enterprise Asset Management under /enterprise/clients/:clientId/assets.\n\nFacade over mobile Asset + AssetHistory (clientId = linked mobile user).\n\u2022 GET /pending?status=pending|approved|returned\n\u2022 GET /pending/:assetId\n\u2022 POST /:assetId/approve \u2014 classification + useful_life_years + residual_value + depreciation/amortisation_method + paymentAccount (CASH, BANK, or another ledger account). Do NOT use Expense here\n\u2022 POST /:assetId/return \u2014 body { reason }\n\u2022 POST /:assetId/expense \u2014 classify as expense (excluded from register)\n\u2022 GET|PATCH /register[/:assetId] \u2014 NBV fields server-computed; PATCH requires reason_for_change\n\u2022 GET /register/export?format=pdf|excel\n\u2022 GET /:assetId/depreciation-schedule\n\u2022 GET /history?asset_id=&event_type=&page=&per_page=\n\u2022 POST /reports/generate \u2014 report_type + format\n\u2022 GET /downloads/:downloadId\nnotification_sent is always false until a push queue exists."
                 },
                 {
                   "name": "Filings *",
@@ -7674,7 +7823,8 @@
                       "name": "Summary",
                       "request": {
                         "method": "GET",
-                        "url": "{{baseUrl}}/api/v{{apiVersion}}/enterprise/clients/{{clientId}}/filings/summary"
+                        "url": "{{baseUrl}}/api/v{{apiVersion}}/enterprise/clients/{{clientId}}/filings/summary",
+                        "description": "Filings summary returns items[], not only counts."
                       }
                     },
                     {
@@ -7761,7 +7911,7 @@
                       "request": {
                         "method": "GET",
                         "url": "{{baseUrl}}/api/v{{apiVersion}}/enterprise/clients/{{clientId}}/filings?page=1&limit=20&dateFrom={{listDateFrom}}&dateTo={{listDateTo}}&status=",
-                        "description": "Optional status filters tax_payables.status. Same response shape as mobile filings list \u2014 includes missingEvidenceBreakdown (sale/expense rows missing invoice or receipt proof). Test script sets {{filingId}} from first row."
+                        "description": "Same list as mobile. Each row includes 12 readiness checks and completionPercent from checks met. Companies get VAT, WHT, PAYE and CIT; individuals get PIT, not CIT."
                       }
                     },
                     {
@@ -7769,7 +7919,7 @@
                       "request": {
                         "method": "GET",
                         "url": "{{baseUrl}}/api/v{{apiVersion}}/enterprise/clients/{{clientId}}/filings/{{filingId}}",
-                        "description": "Linked-client view \u2014 same payload as mobile GET /filings/:id (timeline, completion, missingEvidenceBreakdown, periodAttachmentGap counts). TaxPayable id = {{filingId}}. 404 if filing not found for client."
+                        "description": "Same payload as mobile GET /filings/:id, including the 12 readiness checks. Old submissionReference values such as WHT-202610-\u2026 are treated as unknown."
                       }
                     },
                     {
@@ -7777,7 +7927,7 @@
                       "request": {
                         "method": "GET",
                         "url": "{{baseUrl}}/api/v{{apiVersion}}/enterprise/clients/{{clientId}}/filings/{{filingId}}/steps",
-                        "description": "Nine preparation steps (1 Validation \u2026 9 Portal). Unsaved steps are pending. overallProgress is the percent of steps marked complete."
+                        "description": "One list of 12 steps, matching the filing readiness checks."
                       }
                     },
                     {
@@ -7795,7 +7945,7 @@
                           "raw": "{\n  \"status\": \"complete\",\n  \"note\": \"Validation passed\",\n  \"fileUrl\": \"https://example.com/validation.pdf\"\n}"
                         },
                         "url": "{{baseUrl}}/api/v{{apiVersion}}/enterprise/clients/{{clientId}}/filings/{{filingId}}/steps/1",
-                        "description": "stepId is 1\u20139. status complete or in_progress. completedBy is the consultant name when status is complete."
+                        "description": "stepId is 1\u201312. status complete or in_progress."
                       }
                     },
                     {
@@ -7803,7 +7953,7 @@
                       "request": {
                         "method": "GET",
                         "url": "{{baseUrl}}/api/v{{apiVersion}}/enterprise/clients/{{clientId}}/filings/{{filingId}}/report",
-                        "description": "Uses TaxPayable id as filingId. 200 with Report fields when a stored report matches period/tax; includes taxType. If no Report row, 200 stub: hasGeneratedReport false, id null, period from filing, documentUrl from payable if set. 404 if filing not found for client."
+                        "description": "Includes completionPercent and the 12 readiness checks."
                       }
                     },
                     {
@@ -7933,6 +8083,98 @@
                         },
                         "url": "{{baseUrl}}/api/v{{apiVersion}}/enterprise/clients/{{clientId}}/filings/pit/submit-return"
                       }
+                    },
+                    {
+                      "name": "Complete filing step",
+                      "request": {
+                        "method": "POST",
+                        "header": [
+                          {
+                            "key": "Content-Type",
+                            "value": "application/json"
+                          }
+                        ],
+                        "body": {
+                          "mode": "raw",
+                          "raw": "{ \"step\": 1 }",
+                          "options": {
+                            "raw": {
+                              "language": "json"
+                            }
+                          }
+                        },
+                        "url": "{{baseUrl}}/api/v{{apiVersion}}/enterprise/clients/{{clientId}}/filings/{{filingId}}/complete-step",
+                        "description": "Consultant marks a readiness step complete. step is 1\u201312."
+                      }
+                    },
+                    {
+                      "name": "Upload filing proof",
+                      "request": {
+                        "method": "POST",
+                        "header": [
+                          {
+                            "key": "Content-Type",
+                            "value": "application/json"
+                          }
+                        ],
+                        "body": {
+                          "mode": "raw",
+                          "raw": "{\n  \"submissionProofUrl\": \"https://example.com/proof.pdf\",\n  \"paymentReceiptUrl\": \"https://example.com/receipt.pdf\"\n}",
+                          "options": {
+                            "raw": {
+                              "language": "json"
+                            }
+                          }
+                        },
+                        "url": "{{baseUrl}}/api/v{{apiVersion}}/enterprise/clients/{{clientId}}/filings/{{filingId}}/proof",
+                        "description": "Upload proof of submission and/or payment receipt."
+                      }
+                    },
+                    {
+                      "name": "Confirm filing payment",
+                      "request": {
+                        "method": "POST",
+                        "header": [
+                          {
+                            "key": "Content-Type",
+                            "value": "application/json"
+                          }
+                        ],
+                        "body": {
+                          "mode": "raw",
+                          "raw": "{\n  \"rrr\": \"1234567890\",\n  \"amount\": 50000,\n  \"date\": \"2026-12-10\"\n}",
+                          "options": {
+                            "raw": {
+                              "language": "json"
+                            }
+                          }
+                        },
+                        "url": "{{baseUrl}}/api/v{{apiVersion}}/enterprise/clients/{{clientId}}/filings/{{filingId}}/payment",
+                        "description": "Body requires rrr, amount and date."
+                      }
+                    },
+                    {
+                      "name": "Mark filing compliant",
+                      "request": {
+                        "method": "POST",
+                        "header": [
+                          {
+                            "key": "Content-Type",
+                            "value": "application/json"
+                          }
+                        ],
+                        "body": {
+                          "mode": "raw",
+                          "raw": "{}",
+                          "options": {
+                            "raw": {
+                              "language": "json"
+                            }
+                          }
+                        },
+                        "url": "{{baseUrl}}/api/v{{apiVersion}}/enterprise/clients/{{clientId}}/filings/{{filingId}}/compliant",
+                        "description": "Marks the return compliant after the 12 steps."
+                      }
                     }
                   ]
                 },
@@ -7950,51 +8192,48 @@
                       "name": "Export all reports (merged PDF)",
                       "request": {
                         "method": "GET",
-                        "url": "{{baseUrl}}/api/v{{apiVersion}}/enterprise/clients/{{clientId}}/reports/export-all?dateFrom={{listDateFrom}}&dateTo={{listDateTo}}&reportType="
+                        "url": "{{baseUrl}}/api/v{{apiVersion}}/enterprise/clients/{{clientId}}/reports/export-all?dateFrom={{listDateFrom}}&dateTo={{listDateTo}}&reportType=",
+                        "description": "Built at request time for the asked dateFrom/dateTo range."
                       }
                     },
                     {
                       "name": "Taxes summary",
                       "request": {
                         "method": "GET",
-                        "url": "{{baseUrl}}/api/v{{apiVersion}}/enterprise/clients/{{clientId}}/reports/taxes-summary"
+                        "url": "{{baseUrl}}/api/v{{apiVersion}}/enterprise/clients/{{clientId}}/reports/taxes-summary?periodYear={{plYear}}",
+                        "description": "Accepts dateFrom/dateTo or periodYear/periodMonth. Returns period { from, to, label }. Other taxes are broken out by tax. Changing the year changes the figures."
                       }
                     },
                     {
                       "name": "VAT payment report",
                       "request": {
                         "method": "GET",
-                        "url": "{{baseUrl}}/api/v{{apiVersion}}/enterprise/clients/{{clientId}}/reports/vat-payment"
+                        "url": "{{baseUrl}}/api/v{{apiVersion}}/enterprise/clients/{{clientId}}/reports/vat-payment?periodYear={{plYear}}",
+                        "description": "Accepts dateFrom/dateTo or periodYear/periodMonth. Returns period { from, to, label }."
                       }
                     },
                     {
                       "name": "CIT computation report",
                       "request": {
                         "method": "GET",
-                        "url": "{{baseUrl}}/api/v{{apiVersion}}/enterprise/clients/{{clientId}}/reports/cit",
-                        "description": "breakdown.cit includes capitalAllowances and lossCarryForward (0 when not tracked in-app)."
+                        "url": "{{baseUrl}}/api/v{{apiVersion}}/enterprise/clients/{{clientId}}/reports/cit?periodYear={{plYear}}",
+                        "description": "Uses the same books profit as P&L. CIT payable follows classification. Returns period { from, to, label }."
                       }
                     },
                     {
                       "name": "WHT report",
                       "request": {
                         "method": "GET",
-                        "url": "{{baseUrl}}/api/v{{apiVersion}}/enterprise/clients/{{clientId}}/reports/wht"
-                      }
-                    },
-                    {
-                      "name": "Tax withholding report",
-                      "request": {
-                        "method": "GET",
-                        "url": "{{baseUrl}}/api/v{{apiVersion}}/enterprise/clients/{{clientId}}/reports/tax-withholding"
+                        "url": "{{baseUrl}}/api/v{{apiVersion}}/enterprise/clients/{{clientId}}/reports/wht?periodYear={{plYear}}",
+                        "description": "Same WHT source as tax liability (vatWhtOverviewService.computeWhtFigures). Returns period, source and covers."
                       }
                     },
                     {
                       "name": "PAYE computation report",
                       "request": {
                         "method": "GET",
-                        "url": "{{baseUrl}}/api/v{{apiVersion}}/enterprise/clients/{{clientId}}/reports/paye",
-                        "description": "PAYE computation report for client employees. Uses Universal Nigeria PAYE Formula 2026 (pension on B+H+T, NHF on basic, NHIS monthly\u00d712, rent relief, otherAllowableDeductions)."
+                        "url": "{{baseUrl}}/api/v{{apiVersion}}/enterprise/clients/{{clientId}}/reports/paye?periodYear={{plYear}}",
+                        "description": "PAYE due date is the 10th of the following month. Returns period { from, to, label }."
                       }
                     },
                     {
@@ -8185,7 +8424,7 @@
                   "request": {
                     "method": "GET",
                     "url": "{{baseUrl}}/api/v{{apiVersion}}/enterprise/ledger?clientId={{clientId}}&year={{ledgerYear}}&month={{ledgerMonth}}",
-                    "description": "Finalized journal balances grouped by Assets/Liabilities/Income/Expenses. Only FINALIZED pipeline entries. Returns opening, debits, credits, integrityCheckedAt, evidenceGaps."
+                    "description": "All posted journals, including unfinalized records. Returns opening, debits, credits, integrityCheckedAt, evidenceGaps. Trial balance matches this ledger account by account."
                   }
                 },
                 {
@@ -8207,6 +8446,14 @@
                       }
                     }
                   ]
+                },
+                {
+                  "name": "Get ledger PDF",
+                  "request": {
+                    "method": "GET",
+                    "url": "{{baseUrl}}/api/v{{apiVersion}}/enterprise/ledger/pdf?clientId={{clientId}}&year={{ledgerYear}}&month={{ledgerMonth}}",
+                    "description": "Returns application/pdf with business name, period, date generated and totals."
+                  }
                 }
               ]
             },
@@ -8340,7 +8587,7 @@
                   "request": {
                     "method": "GET",
                     "url": "{{baseUrl}}/api/v{{apiVersion}}/enterprise/audit-trail?clientId={{clientId}}&type=&highRisk=&q=&page=1&limit=50",
-                    "description": "q searches txId, client, actor and reason. type: deleted|reset|login|modified (exact match). Response adds summary {deletedCount, highRiskCount, resetCount, totalDeletedValue} over the filtered dataset (type filter not applied to summary)."
+                    "description": "Records consultant actions: adjustments added and reviewed, transaction edits, filings submitted, tax configuration changes. High risk: amount above \u20a6500,000, an income record deleted, or a prior delete/reset on the same transaction. actionUrl is a consultant-app path."
                   },
                   "event": [
                     {
@@ -8400,7 +8647,7 @@
                   "request": {
                     "method": "GET",
                     "url": "{{baseUrl}}/api/v{{apiVersion}}/enterprise/health-score?clientId={{clientId}}&year={{ledgerYear}}",
-                    "description": "Page score is the weighted sum of five components: Revenue Growth 0.25, Expense Control 0.20, Tax Compliance 0.25, Cash Flow 0.15, Evidence Quality 0.15. A component with no data has score null and status not-available; its weight is removed and the rest are renormalized. Revenue Growth is year-over-year sales: 50 is flat, each percent of growth adds 1 point, capped at 100, and is null when the prior year has no sales. Evidence Quality is the share of sales with a vault document and expenses with a receipt. score can be null. legacyComponents keeps the older six-component scores. overallScore and category still use those six: healthy 80-100, stable 60-79, at-risk 40-59, failing 0-39."
+                    "description": "One score: overallScore equals score, category is derived from it. Each components[] item includes details and riskFactor. Cash flow uses the actual cash position. A year with no records returns a blank score."
                   }
                 }
               ]
@@ -8413,7 +8660,7 @@
                   "request": {
                     "method": "GET",
                     "url": "{{baseUrl}}/api/v{{apiVersion}}/enterprise/tax-optimizer/snapshot?clientId={{clientId}}&year={{ledgerYear}}",
-                    "description": "annualRevenue and annualExpenses from sales and expenses. deductibleExpenses is the sum of expenses with isDeductible true. citRate is the stored applicationCitRate, or 30 when no assumptions row exists. currentTaxLiability is filed CIT payables when any exist, otherwise taxable profit (revenue minus deductible expenses) times citRate. potentialSavings is the current tax only when msmeExemptionEligible is true; otherwise 0. strategies lists that MSME saving or is empty. newTaxLiability is current tax minus potential savings."
+                    "description": "Revenue, expenses and profit come from the shared books. Business expenses are deductible by default. CIT rate follows classification. strategies and potentialSavings come from the latest AI tax review when one exists."
                   }
                 },
                 {
@@ -8464,7 +8711,7 @@
                   "request": {
                     "method": "PATCH",
                     "url": "{{baseUrl}}/api/v{{apiVersion}}/enterprise/tax-computation/{{clientId}}/assumptions",
-                    "description": "Partial update. vatRegistrationStatus: registered|not-registered|exempt. applicationCitRate typically 20 or 30.",
+                    "description": "Partial update. vatRegistrationStatus: registered|not-registered|exempt. Stored applicationCitRate can be patched; applied CIT follows classification (individuals 0, small companies 0, other companies 30).",
                     "header": [
                       {
                         "key": "Content-Type",
@@ -8902,8 +9149,8 @@
               "name": "Trial balance (JSON)",
               "request": {
                 "method": "GET",
-                "url": "{{baseUrl}}/api/v{{apiVersion}}/enterprise/clients/{{clientId}}/financials/trial-balance?period=month&year=2026&month=6",
-                "description": "period=month|year, year, month. Month uses the financial year to date (January to month end). Response includes balanced and difference."
+                "url": "{{baseUrl}}/api/v{{apiVersion}}/enterprise/clients/{{clientId}}/financials/trial-balance?period=year&year={{plYear}}",
+                "description": "period=month|year, or year alone (defaults to year). Returns unfinalizedCount. Month uses the financial year to date. Matches the ledger account by account."
               }
             },
             {
@@ -9076,6 +9323,14 @@
               "request": {
                 "method": "DELETE",
                 "url": "{{baseUrl}}/api/v{{apiVersion}}/enterprise/team/members/{{teamMemberId}}"
+              }
+            },
+            {
+              "name": "Trial balance (year only)",
+              "request": {
+                "method": "GET",
+                "url": "{{baseUrl}}/api/v{{apiVersion}}/enterprise/clients/{{clientId}}/financials/trial-balance?year={{plYear}}",
+                "description": "year without period is accepted and treated as a year period. Includes unfinalizedCount."
               }
             }
           ]
@@ -9260,6 +9515,41 @@
               }
             ],
             "url": "{{baseUrl}}/api/v{{apiVersion}}/ai/records?type=filings&page=1&limit=20&dateFrom={{listDateFrom}}&dateTo={{listDateTo}}"
+          }
+        },
+        {
+          "name": "Get records - Docs",
+          "request": {
+            "method": "GET",
+            "header": [
+              {
+                "key": "X-Client-Id",
+                "value": "{{aiClientId}}"
+              },
+              {
+                "key": "X-Api-Secret",
+                "value": "{{aiServiceSecret}}"
+              }
+            ],
+            "url": "{{baseUrl}}/api/v{{apiVersion}}/ai/records?type=docs&page=1&limit=20",
+            "description": "Evidence vault documents. PNG and JPG are accepted. Each row includes mimeType, fileType, issue_type and recommendation. recordsWithoutProof matches GET /enterprise/compliance/stats?clientId={{aiClientId}}."
+          }
+        },
+        {
+          "name": "Get records - Reports",
+          "request": {
+            "method": "GET",
+            "header": [
+              {
+                "key": "X-Client-Id",
+                "value": "{{aiClientId}}"
+              },
+              {
+                "key": "X-Api-Secret",
+                "value": "{{aiServiceSecret}}"
+              }
+            ],
+            "url": "{{baseUrl}}/api/v{{apiVersion}}/ai/records?type=reports&page=1&limit=20"
           }
         },
         {

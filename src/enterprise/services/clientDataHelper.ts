@@ -5,6 +5,10 @@ import {
   liveExpenseWhere,
   liveSaleWhere,
 } from "../../utils/liveBookQuery";
+import {
+  expenseMissingProofWhere,
+  saleMissingProofWhere,
+} from "../../utils/missingProof";
 import { PERCENT, KPI_PERCENT_ROUNDING_FACTOR } from "../../constants/percentages";
 import { getClientBooks } from "./clientBooksService";
 import { incomeTaxForYear } from "./clientTaxProfile";
@@ -366,30 +370,13 @@ export async function getClientPlBreakdown(userId: string, range: ClientPlRange)
   };
 }
 
-/** Sales with no documentUrl, no evidenceVaultId, and no receiptUrl; expenses with no receiptUrl — in range. */
+/** Sales with no invoice, vault link, or receipt; expenses with no receipt. Same rules as filings and compliance. */
 export async function getClientAttachmentGaps(userId: string, range: ClientPlRange) {
-  const start = new Date(range.start);
-  start.setHours(0, 0, 0, 0);
-  const end = new Date(range.end);
-  end.setHours(23, 59, 59, 999);
+  const period = { gte: new Date(range.start), lte: new Date(range.end) };
 
   const [salesMissing, expensesMissing] = await Promise.all([
-    prisma.sale.count({
-      where: {
-        userId,
-        saleDate: { gte: start, lte: end },
-        documentUrl: null,
-        evidenceVaultId: null,
-        receiptUrl: null,
-      },
-    }),
-    prisma.expense.count({
-      where: {
-        userId,
-        expenseDate: { gte: start, lte: end },
-        receiptUrl: null,
-      },
-    }),
+    prisma.sale.count({ where: saleMissingProofWhere(userId, period) }),
+    prisma.expense.count({ where: expenseMissingProofWhere(userId, period) }),
   ]);
 
   return {

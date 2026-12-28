@@ -9,6 +9,8 @@ import {
   evidenceVaultService,
 } from "../mobile/services/evidenceVaultService";
 import { normalizeEvidenceVaultCategory } from "../constants/evidenceVault";
+import { countRecordsWithoutProof } from "../utils/missingProof";
+import { assessVaultFile } from "../utils/vaultFileType";
 
 async function resolveAiClient(
   req: IRequest,
@@ -61,7 +63,7 @@ export async function listEvidenceVaultDocuments(
   }
 
   try {
-    const [documents, categoryCounts] = await Promise.all([
+    const [documents, categoryCounts, proof] = await Promise.all([
       evidenceVaultService.listDocuments(clientId, {
         search,
         category,
@@ -69,12 +71,22 @@ export async function listEvidenceVaultDocuments(
         dateTo: dr.range.dateTo,
       }),
       evidenceVaultService.getCategoryCounts(clientId),
+      countRecordsWithoutProof(
+        clientId,
+        dr.range.dateFrom || dr.range.dateTo
+          ? {
+              gte: dr.range.dateFrom ?? new Date(0),
+              lte: dr.range.dateTo ?? new Date(),
+            }
+          : undefined,
+      ),
     ]);
     res.status(HttpStatusCode.OK).json(
       outJson(true, "Evidence vault documents retrieved", {
         totalDocuments: documents.length,
         documents,
         categoryCounts,
+        recordsWithoutProof: proof.recordsWithoutProof,
       }),
     );
   } catch (error) {
@@ -150,7 +162,16 @@ export async function downloadEvidenceVaultDocument(
 
     const url = await evidenceVaultService.getDownloadUrl(clientId, id);
     if (url) {
-      res.status(HttpStatusCode.OK).json(outJson(true, "Download URL", { url }));
+      const file = assessVaultFile(url);
+      res.status(HttpStatusCode.OK).json(
+        outJson(true, "Download URL", {
+          url,
+          mimeType: file.mimeType,
+          fileType: file.fileType,
+          issue_type: file.issue_type,
+          recommendation: file.recommendation,
+        }),
+      );
       return;
     }
 

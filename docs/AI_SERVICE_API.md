@@ -23,7 +23,7 @@ Fetch records by type.
 
 | Param      | Required | Description                                      |
 |------------|----------|--------------------------------------------------|
-| `type`     | Yes      | `sales` \| `expenses` \| `filings`               |
+| `type`     | Yes      | `sales` \| `expenses` \| `filings` \| `inventory` \| `docs` \| `reports` |
 | `page`     | No       | Page number (default: 1)                         |
 | `limit`    | No       | Items per page (default: 20, max: 100)           |
 | `sortOrder`| No       | `ASC` \| `DESC` (default: DESC)                  |
@@ -86,7 +86,9 @@ List evidence vault documents for the client (same aggregation as mobile: sales,
 | `dateFrom` | No       | Inclusive start date (ISO) |
 | `dateTo`   | No       | Inclusive end date (ISO) |
 
-**Response `data`:** `{ totalDocuments, documents: VaultDocument[], categoryCounts: { ... } }`
+**Response `data`:** `{ totalDocuments, documents: VaultDocument[], categoryCounts: { ... }, recordsWithoutProof }`
+
+`recordsWithoutProof` is the same count as `GET /enterprise/compliance/stats?clientId=`. PNG and JPG files are accepted: `mimeType` is `image/png` or `image/jpeg`, and `issue_type` stays null. A real problem sets `issue_type` (`unsupported_file_type`) and a matching `recommendation`.
 
 Document ids are composite for auto entries (e.g. `sale-{uuid}`, `expense-{uuid}`) or `doc-{uuid}` for manual uploads.
 

@@ -629,6 +629,9 @@ export async function getClientEvidenceById(
       return;
     }
     const { toSignedFileUrl } = await import("../../utils/signedFileUrl");
+    const file = (await import("../../utils/vaultFileType")).assessVaultFile(
+      doc.documentUrl,
+    );
     sendResult(res, "Evidence", {
       id: doc.id,
       documentName: doc.name,
@@ -637,7 +640,10 @@ export async function getClientEvidenceById(
       status: "Recorded",
       fileUrl: await toSignedFileUrl(doc.documentUrl),
       fileSize: doc.fileSizeKb != null ? doc.fileSizeKb * 1024 : null,
-      mimeType: null,
+      mimeType: file.mimeType,
+      fileType: file.fileType,
+      issue_type: file.issue_type,
+      recommendation: file.recommendation,
       linkedRecord: doc.linkedRecord,
     });
   } catch {
