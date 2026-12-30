@@ -9,6 +9,7 @@ import {
   aggregateFilingsStatusCountsByUserIds,
   type FilingsStatusCounts,
 } from "./enterpriseFilingsService";
+import { ensureClientWorkspace } from "./enterpriseManagedEntitiesService";
 import {
   invitationFieldsForConsultant,
   type InvitationDirection,
@@ -232,6 +233,7 @@ export const enterpriseClientsService = {
             acceptedAt: new Date(),
           },
         }));
+      await ensureClientWorkspace(consultantUserId, clientUserId, tx);
       await tx.invitation.update({
         where: { id: inv.id },
         data: { status: "accepted" },
@@ -490,6 +492,11 @@ export const enterpriseClientsService = {
     const companyByUser = new Map(
       clientCompanies.map((c) => [c.linkedUserId!, { id: c.id, name: c.name }] as [string, { id: string; name: string }]),
     );
+    for (const conn of connections) {
+      if (conn.status !== "active" || companyByUser.has(conn.userId)) continue;
+      const workspace = await ensureClientWorkspace(consultantUserId, conn.userId);
+      if (workspace) companyByUser.set(conn.userId, workspace);
+    }
 
     const userIds = connections.map((c) => c.userId);
     const filingsCountsByUser = await aggregateFilingsStatusCountsByUserIds(

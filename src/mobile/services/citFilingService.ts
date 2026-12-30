@@ -24,7 +24,7 @@ import { evidenceVaultService } from "./evidenceVaultService";
 import { taxComputationService } from "./taxComputationService";
 import { userService } from "./userService";
 import type { CitDraftInputs } from "../../constants/filingWorkspace";
-import { completionPercentFromStep } from "../../constants/filingWorkspace";
+import { filingCompletionPercent } from "../../constants/filingReadiness";
 import {
   isFilingCompliant,
   reopenPrematurelyClosedFilings,
@@ -437,7 +437,7 @@ export const citFilingService = {
       id: taxPayable.id,
       status: "submitted",
       submissionDate: recordedAt,
-      completionPercent: completionPercentFromStep(step8.currentStep),
+      completionPercent: filingCompletionPercent(step8),
     };
   },
 

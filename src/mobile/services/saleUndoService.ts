@@ -21,6 +21,7 @@ import {
   resolveUndoAction,
 } from "../../services/recordUndoService";
 import {
+  reverseInventoryCogsOnUndo,
   reverseSaleLedgerOnDelete,
 } from "../../services/ledgerSyncService";
 import { calendarPeriodFromDate } from "../../utils/dateRangeQuery";
@@ -101,6 +102,8 @@ async function reverseLinkedInventorySaleInTx(
       },
     });
   }
+
+  await reverseInventoryCogsOnUndo(userId, invSale.id, tx);
 
   await tx.inventorySale.update({
     where: { id: invSale.id },

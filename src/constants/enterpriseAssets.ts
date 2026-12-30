@@ -1,3 +1,6 @@
+import { normalizeAssetType } from "./assetClassification";
+import { normalizeDepreciationMethod } from "./assets";
+
 /**
  * Enterprise Asset Management — maps display classifications / methods
  * from the Assets API spec onto mobile Asset enums.
@@ -61,22 +64,28 @@ export const ASSET_TYPE_TO_CLASSIFICATION: Record<string, string> = {
 };
 
 export function normalizeEnterpriseClassification(
-  value: string,
+  value: string | null | undefined,
 ): EnterpriseAssetClassification | null {
+  if (typeof value !== "string") return null;
   const hit = ENTERPRISE_ASSET_CLASSIFICATIONS.find(
     (c) => c.toLowerCase() === value.trim().toLowerCase(),
   );
-  return hit ?? null;
+  if (hit) return hit;
+  const type = normalizeAssetType(value);
+  return type
+    ? (ASSET_TYPE_TO_CLASSIFICATION[type] as EnterpriseAssetClassification)
+    : null;
 }
 
 export function normalizeEnterpriseDepMethod(
   value: string | null | undefined,
 ): "STRAIGHT_LINE" | "REDUCING_BALANCE" | "UNIT_OF_PRODUCTION" | null {
-  if (!value) return null;
+  if (!value || typeof value !== "string") return null;
   const key = value.trim().toLowerCase();
+  const enumKey = value.trim().toUpperCase().replace(/[^A-Z]+/g, "_");
   return (
     ENTERPRISE_DEP_METHOD_TO_INTERNAL[key] ??
-    ENTERPRISE_DEP_METHOD_TO_INTERNAL[value.trim()] ??
-    null
+    ENTERPRISE_DEP_METHOD_TO_INTERNAL[enumKey] ??
+    normalizeDepreciationMethod(enumKey)
   );
 }

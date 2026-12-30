@@ -1,7 +1,7 @@
 import { Decimal } from "@prisma/client/runtime/library";
 import { prisma } from "../../config/database";
 import { WORKSPACE_TIMELINE_EVENTS } from "../../constants/filingWorkspace";
-import { completionPercentFromStep } from "../../constants/filingWorkspace";
+import { filingCompletionPercent } from "../../constants/filingReadiness";
 import {
   isFilingCompliant,
   overviewFilingStatusFromRow,
@@ -293,7 +293,7 @@ export const whtFilingService = {
       period: `${params.periodYear}-${String(params.periodMonth).padStart(2, "0")}`,
       amount: recalculated,
       status: "submitted",
-      completionPercent: completionPercentFromStep(step8.currentStep),
+      completionPercent: filingCompletionPercent(step8),
     };
   },
 };

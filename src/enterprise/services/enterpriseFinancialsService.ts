@@ -975,7 +975,8 @@ export const enterpriseFinancialsService = {
           : Math.round((amount - amount / (1 + VAT_RATE_PERCENT / 100)) * 100) / 100;
     const subtotalExclVat =
       storedSub > 0 ? storedSub : Math.max(0, amount - vatAmount);
-    const type = (doc.documentType ?? "").toLowerCase();
+    const { resolveDocumentDirection } = await import("./documentReviewDirection");
+    const direction = await resolveDocumentDirection(doc);
     return {
       metrics: {
         uploadSource: "Manual",
@@ -992,10 +993,7 @@ export const enterpriseFinancialsService = {
         vatAmount,
         vatRate: `${VAT_RATE_PERCENT}%`,
       },
-      direction:
-        type.includes("sale") || type.includes("invoice") || type.includes("income")
-          ? "income"
-          : "expense",
+      direction,
       impactSummary: {
         eligibleAmount: decimalToNumber(doc.amount),
         totalExpense: decimalToNumber(doc.amount),

@@ -3,7 +3,7 @@ import {
   getFilingsSummary,
   getRecentFilingsForClientConsultant,
 } from "./enterpriseFilingsService";
-import { buildTaxPersonaGuidancePayload } from "../../constants/taxPersona";
+import { buildTaxGuidanceLines, buildTaxPersonaGuidancePayload } from "../../constants/taxPersona";
 
 export async function getClientDetails(companyId: string, linkedUserId: string) {
   const [user, business, taxConfig, thresholdStatus, companyRow] =
@@ -117,6 +117,7 @@ export async function getClientDetails(companyId: string, linkedUserId: string) 
         user.solopreneurRegistration,
       );
       payload.applicableTaxes = taxProfile.applicableTaxes;
+      payload.taxes = buildTaxGuidanceLines(taxProfile.applicableTaxes);
       return payload;
     })(),
     vatClassification: taxProfile.vatClassification,

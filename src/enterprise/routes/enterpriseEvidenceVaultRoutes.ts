@@ -1,4 +1,6 @@
 import express from "express";
+import { param } from "express-validator";
+import { handleValidation } from "../../middlewares/errorHandler";
 import {
   getStats,
   getCategories,
@@ -28,6 +30,16 @@ import { withPagination } from "../../middlewares/paginationMiddleware";
 
 const router = express.Router({ mergeParams: true });
 
+/** Client vault ids include doc-<uuid>, sale-<uuid> and DOC-XXXXXXXX forms. */
+const validateVaultDocumentId = [
+  param("documentId")
+    .trim()
+    .notEmpty()
+    .isLength({ max: 200 })
+    .withMessage("Document ID is invalid"),
+  handleValidation,
+];
+
 router.get("/stats", getStats);
 router.get("/categories", getCategories);
 router.get("/documents/recent", getRecentDocuments);
@@ -43,7 +55,7 @@ router.post(
 );
 router.get(
   "/documents/:documentId",
-  enterpriseValidations.validateDocumentIdParam,
+  validateVaultDocumentId,
   getDocument,
 );
 router.delete(
@@ -53,7 +65,7 @@ router.delete(
 );
 router.get(
   "/documents/:documentId/download",
-  enterpriseValidations.validateDocumentIdParam,
+  validateVaultDocumentId,
   getDocumentDownload,
 );
 router.put(
@@ -87,7 +99,7 @@ router.get(
 );
 router.get(
   "/documents/:documentId/original-file",
-  enterpriseValidations.validateDocumentIdParam,
+  validateVaultDocumentId,
   getDocumentOriginal,
 );
 router.get(
@@ -114,7 +126,7 @@ router.post(
 );
 router.post(
   "/documents/:documentId/link",
-  enterpriseValidations.validateDocumentIdParam,
+  validateVaultDocumentId,
   linkEvidenceDocument,
 );
 

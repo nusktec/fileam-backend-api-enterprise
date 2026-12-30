@@ -6,7 +6,8 @@ import {
   VAT_TURNOVER_THRESHOLD_NGN,
 } from "../../constants/percentages";
 import { WHT_RATE_TABLE } from "../../constants/beneficiary";
-import { estimateCitFromBooks, roundCitNaira } from "../../constants/citFiling";
+import { citDueDateForYear, estimateCitFromBooks, roundCitNaira } from "../../constants/citFiling";
+import { pitDueDateForYear } from "../../constants/pitFiling";
 import {
   chartNetByCode,
   chartSum,
@@ -364,7 +365,7 @@ export async function getClientTaxLiability(linkedUserId: string, year: number) 
   const vatDue = vatFilingDueIso(y, 12);
   const whtDue = vatFilingDueIso(y, 12);
   const payeDue = payeFilingDueDateUtc(y, 12).toISOString().slice(0, 10);
-  const citDue = `${y}-06-30`;
+  const citDue = citDueDateForYear(y);
 
   const sections: Array<{
     id: string;
@@ -428,7 +429,11 @@ export async function getClientTaxLiability(linkedUserId: string, year: number) 
     sections.push({
       id: "cit",
       label: "Companies Income Tax (CIT)",
-      status: citRows.length ? payableSectionStatus(citRows) : "computed",
+      status: citRows.length
+        ? payableSectionStatus(
+            citRows.map((r) => ({ ...r, filingDueDate: new Date(citDue) })),
+          )
+        : "computed",
       total: citLiability,
       items: [
         { label: "Taxable Profit", amount: taxableProfit },
@@ -452,7 +457,7 @@ export async function getClientTaxLiability(linkedUserId: string, year: number) 
   }
 
   if (flags.pit && pit) {
-    const pitDue = `${y}-03-31`;
+    const pitDue = pit.dueDate ?? pitDueDateForYear(y);
     sections.push({
       id: "pit",
       label: "Personal Income Tax (PIT)",

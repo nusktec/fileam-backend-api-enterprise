@@ -1,3 +1,4 @@
+import type { Prisma } from "@prisma/client";
 import { prisma } from "../../config/database";
 
 export interface ManagedEntityCard {
@@ -12,6 +13,97 @@ export interface ManagedEntityCard {
   createdAt: Date;
   /** Client allowed consultant to file on their behalf (clients only). */
   filingAuthorization?: boolean;
+}
+
+type Db = Prisma.TransactionClient | typeof prisma;
+
+/**
+ * Returns the workspace for an actively connected client, creating it when
+ * missing or reclaiming it from a former consultant (as the invitation
+ * acceptance flow does). A client has at most one active consultant
+ * (partial unique index on consultant_connections), so any other owner is stale.
+ * Returns null when the client is not connected.
+ */
+export async function ensureClientWorkspace(
+  consultantUserId: string,
+  clientUserId: string,
+  db: Db = prisma,
+): Promise<{ id: string; name: string } | null> {
+  const connection = await db.consultantConnection.findFirst({
+    where: { consultantUserId, userId: clientUserId, status: "active" },
+    select: {
+      invitation: { select: { invitedBusinessName: true } },
+      user: {
+        select: {
+          email: true,
+          firstName: true,
+          lastName: true,
+          organizationName: true,
+          businesses: { take: 1, select: { name: true } },
+        },
+      },
+    },
+  });
+  if (!connection) return null;
+
+  const select = { id: true, name: true, ownerId: true };
+  let company = await db.company.findUnique({
+    where: { linkedUserId: clientUserId },
+    select,
+  });
+
+  if (!company) {
+    const { user, invitation } = connection;
+    const name =
+      invitation?.invitedBusinessName?.trim() ||
+      user.businesses[0]?.name ||
+      user.organizationName ||
+      `${user.firstName} ${user.lastName}`.trim() ||
+      user.email ||
+      "Client";
+    // skipDuplicates keeps concurrent first requests from failing on the unique key.
+    await db.company.createMany({
+      data: [
+        {
+          name,
+          ownerId: consultantUserId,
+          linkedUserId: clientUserId,
+          managedByCompanyId: null,
+        },
+      ],
+      skipDuplicates: true,
+    });
+    company = await db.company.findUnique({
+      where: { linkedUserId: clientUserId },
+      select,
+    });
+    if (!company) return null;
+  }
+
+  if (company.ownerId === consultantUserId) {
+    return { id: company.id, name: company.name };
+  }
+
+  await db.company.updateMany({
+    where: {
+      id: company.id,
+      ownerId: company.ownerId,
+      // Re-check so a connection revoked mid-request cannot take the workspace back.
+      linkedUser: {
+        consultantConnections: {
+          some: { consultantUserId, status: "active" },
+        },
+      },
+    },
+    data: { ownerId: consultantUserId },
+  });
+  const current = await db.company.findUnique({
+    where: { id: company.id },
+    select,
+  });
+  return current?.ownerId === consultantUserId
+    ? { id: current.id, name: current.name }
+    : null;
 }
 
 export async function listManagedEntities(
@@ -107,13 +199,14 @@ export async function canAccessClient(
   });
   if (!connection) return { allowed: false };
 
-  const company = await prisma.company.findFirst({
-    where: {
-      ownerId: consultantUserId,
-      linkedUserId: clientId,
-    },
-    select: { id: true },
-  });
+  const company =
+    (await prisma.company.findFirst({
+      where: {
+        ownerId: consultantUserId,
+        linkedUserId: clientId,
+      },
+      select: { id: true },
+    })) ?? (await ensureClientWorkspace(consultantUserId, clientId));
 
   return {
     allowed: true,

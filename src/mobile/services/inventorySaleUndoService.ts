@@ -20,7 +20,10 @@ import { HttpReplyError } from "../../utils/httpReplyError";
 import {
   latestReversalEntryIdForReferences,
 } from "../../services/recordUndoService";
-import { reverseSaleLedgerOnDelete } from "../../services/ledgerSyncService";
+import {
+  reverseInventoryCogsOnUndo,
+  reverseSaleLedgerOnDelete,
+} from "../../services/ledgerSyncService";
 import { calendarPeriodFromDate } from "../../utils/dateRangeQuery";
 import { taxPayablesService } from "./taxPayablesService";
 
@@ -284,6 +287,8 @@ export const inventorySaleUndoService = {
           });
         }
       }
+
+      await reverseInventoryCogsOnUndo(userId, invSale.id, tx);
 
       const row = await tx.inventorySale.update({
         where: { id: invSale.id },

@@ -13,6 +13,7 @@ import { pitFilingService } from "../../mobile/services/pitFilingService";
 import { last12MonthSalesExVat } from "./clientBooksService";
 import { getClientBooksForYear } from "./clientBooksService";
 import { normalizeMoneyAmount } from "../../utils/monetaryAmount";
+import { isPayeApplicable, userHasPayroll } from "../../utils/payeApplicability";
 
 export type ClientTaxProfile = {
   persona: string | null;
@@ -29,9 +30,18 @@ export type ClientTaxProfile = {
   hasPayroll: boolean;
 };
 
-export async function userHasPayroll(userId: string): Promise<boolean> {
-  const count = await prisma.employee.count({ where: { userId } });
-  return count > 0;
+export { userHasPayroll };
+
+/** Companies pay CIT; everyone else pays PIT. */
+export function isCompanyTaxpayer(
+  guidance: ReturnType<typeof buildTaxPersonaGuidancePayload>,
+  business: { businessType?: string | null; rcNumber?: string | null } | null,
+): boolean {
+  return (
+    guidance.solopreneurRegistration === "LIMITED_COMPANY" ||
+    (business?.businessType ?? "").toLowerCase().includes("limited") ||
+    Boolean(business?.rcNumber && guidance.applicableTaxes.cit)
+  );
 }
 
 export async function resolveClientTaxProfile(
@@ -56,12 +66,9 @@ export async function resolveClientTaxProfile(
     user?.solopreneurRegistration,
   );
   const flags: ApplicableTaxFlags = { ...guidance.applicableTaxes };
-  if (hasPayroll) flags.paye = true;
+  flags.paye = isPayeApplicable(flags.paye, hasPayroll);
 
-  const isCompany =
-    guidance.solopreneurRegistration === "LIMITED_COMPANY" ||
-    (business?.businessType ?? "").toLowerCase().includes("limited") ||
-    Boolean(business?.rcNumber && flags.cit);
+  const isCompany = isCompanyTaxpayer(guidance, business);
 
   if (isCompany) {
     flags.cit = true;

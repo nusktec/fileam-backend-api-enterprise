@@ -5,7 +5,9 @@ import {
   CONSULTANT_REVIEW_STATUS,
   CONSULTANT_REVIEW_OPEN_STATUSES,
 } from "../../constants/assets";
+import { normalizeDepreciationMethod } from "../../constants/assets";
 import { computeAssetDepreciation } from "../../constants/assetDepreciation";
+import { RECORD_UNDO_STATUS } from "../../constants/recordUndo";
 import {
   ASSET_TYPE_TO_CLASSIFICATION,
   CLASSIFICATION_TO_ASSET_TYPE,
@@ -19,6 +21,28 @@ import { normalizeMoneyAmount } from "../../utils/monetaryAmount";
 import { appendAssetHistory } from "../../mobile/services/assetHistoryHelper";
 import { assetReportsService } from "../../mobile/services/assetReportsService";
 import { assetEventBus } from "./assetEventBus";
+import {
+  capitalAllowanceRateFor,
+  expenditureTypeAfterChange,
+  readAssetPaymentAccount,
+} from "../../constants/assetClassification";
+import {
+  assertAssetTypeFits,
+  removeAssetPurchasePosting,
+  requireAssetPaymentAccount,
+  resolveAssetPaymentAccount,
+} from "../../services/assetPosting";
+
+const UNDONE_STATUSES: string[] = [RECORD_UNDO_STATUS.VOIDED, RECORD_UNDO_STATUS.REVERSED];
+
+function readExpenditureType(body: unknown): string | undefined {
+  const b = (body ?? {}) as Record<string, unknown>;
+  const v = b.expenditureType ?? b.expenditure_type;
+  return v == null || String(v).trim() === "" ? undefined : String(v).trim().toUpperCase();
+}
+import { ledgerPostingService } from "../../services/ledgerPostingService";
+import { ledgerService } from "../../services/ledgerService";
+import { syncBooksLedger } from "../../services/booksLedgerSync";
 
 type AssetRow = Awaited<ReturnType<typeof prisma.asset.findFirst>> & object;
 
@@ -64,6 +88,46 @@ function depFor(asset: {
       asset.totalEstimatedUnit != null ? d(asset.totalEstimatedUnit) : null,
     unitProduced: asset.unitProduced != null ? d(asset.unitProduced) : null,
   });
+}
+
+function allowanceFor(asset: NonNullable<AssetRow>) {
+  const rate = capitalAllowanceRateFor(asset.expenditureType, asset.assetType);
+  const use = asset.businessUsePercent != null ? d(asset.businessUsePercent) / 100 : 1;
+  return { rate, amount: normalizeMoneyAmount(d(asset.purchaseCost) * use * rate) };
+}
+
+/** Approved assets and assets the owner registered directly. */
+function isRegistered(asset: NonNullable<AssetRow>): boolean {
+  return (
+    asset.consultantReviewStatus === CONSULTANT_REVIEW_STATUS.APPROVED ||
+    (!asset.assignToConsultant &&
+      ([ASSET_STATUS.ACTIVE, ASSET_STATUS.SOLD, ASSET_STATUS.DISPOSED] as string[]).includes(
+        asset.status,
+      ))
+  );
+}
+
+function isSubmission(asset: NonNullable<AssetRow>): boolean {
+  if (UNDONE_STATUSES.includes(asset.status)) return false;
+  return asset.assignToConsultant || Boolean(asset.consultantReviewStatus);
+}
+
+async function refreshAllowanceSchedules(userId: string, purchaseDate: Date) {
+  const { capitalAllowanceScheduleService } = await import(
+    "./capitalAllowanceScheduleService"
+  );
+  const stored = await prisma.capitalAllowanceSchedule.findMany({
+    where: { clientUserId: userId },
+    select: { taxYear: true },
+  });
+  const years = new Set([
+    purchaseDate.getUTCFullYear(),
+    new Date().getUTCFullYear(),
+    ...stored.map((s) => s.taxYear),
+  ]);
+  for (const year of years) {
+    await capitalAllowanceScheduleService.regenerate(userId, year).catch(() => undefined);
+  }
 }
 
 function submissionStatus(asset: {
@@ -156,9 +220,10 @@ function mapSubmission(asset: NonNullable<AssetRow>, returnReason: string | null
     depreciationMethod: asset.depreciationMethod ?? "STRAIGHT_LINE",
     accumulatedDepreciation: 0,
     netBookValue: d(asset.purchaseCost),
-    capitalAllowanceRate:
-      asset.depreciationRate != null ? d(asset.depreciationRate) / 100 : null,
+    capitalAllowanceRate: allowanceFor(asset).rate,
     capitalAllowanceAmount: null as number | null,
+    paymentAccount: asset.paymentAccount,
+    expenditureType: asset.expenditureType,
     evidenceFileUrl: asset.evidenceUrl ?? asset.evidenceUrls?.[0] ?? null,
     reviewedBy: status === "approved" ? "Consultant" : null,
     reviewedAt: status === "approved" ? asset.updatedAt.toISOString() : null,
@@ -168,6 +233,7 @@ function mapSubmission(asset: NonNullable<AssetRow>, returnReason: string | null
 function mapRegisteredListItem(asset: NonNullable<AssetRow>) {
   const dep = depFor(asset);
   const cost = d(asset.purchaseCost);
+  const allowance = allowanceFor(asset);
   return {
     id: asset.id,
     name: asset.assetName,
@@ -179,10 +245,7 @@ function mapRegisteredListItem(asset: NonNullable<AssetRow>) {
       INTERNAL_DEP_METHOD_TO_ENTERPRISE[asset.depreciationMethod ?? ""] ??
       "straight-line",
     annual_depreciation: dep.annualDepreciation,
-    annual_capital_allowance:
-      asset.depreciationRate != null
-        ? normalizeMoneyAmount(cost * (d(asset.depreciationRate) / 100))
-        : 0,
+    annual_capital_allowance: allowance.amount,
     net_book_value: dep.bookValue,
     nbv_percentage:
       cost > 0
@@ -197,12 +260,9 @@ function mapRegisteredListItem(asset: NonNullable<AssetRow>) {
     depreciationMethod: asset.depreciationMethod ?? "STRAIGHT_LINE",
     accumulatedDepreciation: dep.accumulatedDepreciation,
     netBookValue: dep.bookValue,
-    capitalAllowanceRate:
-      asset.depreciationRate != null ? d(asset.depreciationRate) / 100 : null,
-    capitalAllowanceAmount:
-      asset.depreciationRate != null
-        ? normalizeMoneyAmount(cost * (d(asset.depreciationRate) / 100))
-        : null,
+    capitalAllowanceRate: allowance.rate,
+    capitalAllowanceAmount: allowance.amount,
+    paymentAccount: asset.paymentAccount,
     evidenceFileUrl: asset.evidenceUrl ?? asset.evidenceUrls?.[0] ?? null,
     reviewedBy: "Consultant",
     reviewedAt: asset.updatedAt.toISOString(),
@@ -245,6 +305,8 @@ function mapRegisteredDetail(asset: NonNullable<AssetRow>) {
         : 0,
     accumulated_depreciation: dep.accumulatedDepreciation,
     status: registeredStatus(asset, dep.bookValue),
+    paymentAccount: asset.paymentAccount,
+    expenditureType: asset.expenditureType,
     approved_at: asset.updatedAt.toISOString(),
   };
 }
@@ -279,7 +341,8 @@ export function takeDownload(id: string) {
 function buildYearSchedule(asset: NonNullable<AssetRow>) {
   const cost = d(asset.purchaseCost);
   const residual = asset.residualValue != null ? d(asset.residualValue) : 0;
-  const life = asset.usefulLife && asset.usefulLife > 0 ? asset.usefulLife : 1;
+  const hasLife = asset.usefulLife != null && asset.usefulLife > 0;
+  const life = hasLife ? asset.usefulLife! : 1;
   const method = asset.depreciationMethod ?? "STRAIGHT_LINE";
   const startYear = asset.purchaseDate.getUTCFullYear();
   const schedule: Array<{
@@ -290,55 +353,58 @@ function buildYearSchedule(asset: NonNullable<AssetRow>) {
     closing_nbv: number;
   }> = [];
 
+  const normalized = normalizeDepreciationMethod(method) ?? "STRAIGHT_LINE";
+  // Depreciation starts the month after purchase, so a part first year
+  // pushes the remaining months into one extra calendar year.
+  const depStart = new Date(
+    Date.UTC(startYear, asset.purchaseDate.getUTCMonth() + 1, 1),
+  );
+  const lastMonth = new Date(
+    Date.UTC(depStart.getUTCFullYear(), depStart.getUTCMonth() + life * 12 - 1, 1),
+  );
+  const firstYear = depStart.getUTCFullYear();
+  const timeBased = normalized !== "UNIT_OF_PRODUCTION";
+  const fromYear = timeBased && hasLife ? firstYear : startYear;
+  const lastYear = !timeBased
+    ? startYear
+    : hasLife
+      ? lastMonth.getUTCFullYear()
+      : normalized === "REDUCING_BALANCE"
+        ? firstYear + 49
+        : startYear;
+
   let opening = cost;
-  for (let y = 1; y <= life; y++) {
-    const asOf = new Date(Date.UTC(startYear + y, 0, 1));
+  for (let year = fromYear; year <= lastYear; year++) {
     const dep = computeAssetDepreciation({
       purchaseCost: cost,
       purchaseDate: asset.purchaseDate,
       depreciationMethod: method,
-      usefulLife: life,
+      usefulLife: asset.usefulLife,
       residualValue: residual,
       depreciationRate:
         asset.depreciationRate != null ? d(asset.depreciationRate) : null,
       totalEstimatedUnit:
         asset.totalEstimatedUnit != null ? d(asset.totalEstimatedUnit) : null,
       unitProduced: asset.unitProduced != null ? d(asset.unitProduced) : null,
-      asOf,
+      asOf: new Date(Date.UTC(year, 11, 31)),
     });
-    const prevAsOf = new Date(Date.UTC(startYear + y - 1, 0, 1));
-    const prev =
-      y === 1
-        ? { bookValue: cost, accumulatedDepreciation: 0 }
-        : computeAssetDepreciation({
-            purchaseCost: cost,
-            purchaseDate: asset.purchaseDate,
-            depreciationMethod: method,
-            usefulLife: life,
-            residualValue: residual,
-            depreciationRate:
-              asset.depreciationRate != null ? d(asset.depreciationRate) : null,
-            totalEstimatedUnit:
-              asset.totalEstimatedUnit != null
-                ? d(asset.totalEstimatedUnit)
-                : null,
-            unitProduced:
-              asset.unitProduced != null ? d(asset.unitProduced) : null,
-            asOf: prevAsOf,
-          });
-    const openingNbv = y === 1 ? cost : prev.bookValue;
-    const closingNbv = dep.bookValue;
-    const yearDep = normalizeMoneyAmount(
-      Math.max(0, openingNbv - closingNbv),
-    );
+    const closingNbv =
+      year === lastYear && timeBased && hasLife && cost > residual
+        ? residual
+        : dep.bookValue;
     schedule.push({
-      year_number: y,
-      calendar_year: startYear + y - 1,
-      opening_nbv: normalizeMoneyAmount(openingNbv),
-      depreciation: yearDep,
+      year_number: year - fromYear + 1,
+      calendar_year: year,
+      opening_nbv: normalizeMoneyAmount(opening),
+      depreciation: normalizeMoneyAmount(Math.max(0, opening - closingNbv)),
       closing_nbv: normalizeMoneyAmount(closingNbv),
     });
-    if (closingNbv <= residual + 0.01) break;
+    opening = closingNbv;
+    if (closingNbv <= residual) break;
+    if (!hasLife && dep.bookValue === schedule[schedule.length - 1]!.opening_nbv && year > firstYear) {
+      schedule.pop();
+      break;
+    }
   }
 
   const current = depFor(asset);
@@ -351,7 +417,7 @@ function buildYearSchedule(asset: NonNullable<AssetRow>) {
         INTERNAL_DEP_METHOD_TO_ENTERPRISE[method] ?? "straight-line",
       useful_life_years: life,
       residual_value: residual,
-      depreciation_start_year: startYear,
+      depreciation_start_year: fromYear,
       current_nbv: current.bookValue,
       depreciated_pct:
         cost > 0
@@ -464,6 +530,7 @@ export const enterpriseAssetsService = {
     const assets = await prisma.asset.findMany({
       where: {
         userId,
+        status: { notIn: UNDONE_STATUSES },
         OR: [
           { assignToConsultant: true },
           {
@@ -548,7 +615,7 @@ export const enterpriseAssetsService = {
 
   async getPending(userId: string, assetId: string) {
     const asset = await findClientAsset(userId, assetId);
-    if (!asset || !asset.assignToConsultant) {
+    if (!asset || !isSubmission(asset)) {
       throw new HttpReplyError(404, "Pending asset submission not found");
     }
     const reason = await latestReturnReason(asset.id);
@@ -569,9 +636,17 @@ export const enterpriseAssetsService = {
       consultant_notes?: string;
       paymentAccount?: string;
       paidFrom?: string;
+      expenditureType?: string;
     },
   ) {
-    const classification = normalizeEnterpriseClassification(body.classification);
+    const extra = body as typeof body & {
+      assetType?: string;
+      asset_type?: string;
+      type?: string;
+    };
+    const classification = normalizeEnterpriseClassification(
+      body.classification ?? extra.assetType ?? extra.asset_type ?? extra.type,
+    );
     if (!classification) {
       throw new HttpReplyError(422, "Invalid classification");
     }
@@ -598,20 +673,33 @@ export const enterpriseAssetsService = {
           : "depreciation_method is required",
       );
     }
-    if (body.useful_life_years == null || body.useful_life_years < 1) {
+    const usefulLife = Number(body.useful_life_years);
+    if (!Number.isInteger(usefulLife) || usefulLife < 1) {
       throw new HttpReplyError(422, "useful_life_years is required (min 1)");
     }
-    if (body.residual_value == null || body.residual_value < 0) {
+    const residual = body.residual_value == null ? NaN : Number(body.residual_value);
+    if (!Number.isFinite(residual) || residual < 0) {
       throw new HttpReplyError(422, "residual_value is required (>= 0)");
     }
 
     const asset = await findClientAsset(userId, assetId);
-    if (!asset || !asset.assignToConsultant) {
+    if (!asset || !isSubmission(asset)) {
       throw new HttpReplyError(404, "Asset submission not found");
     }
     if (asset.consultantReviewStatus === CONSULTANT_REVIEW_STATUS.APPROVED) {
       throw new HttpReplyError(400, "Asset is already approved");
     }
+    if (residual > d(asset.purchaseCost)) {
+      throw new HttpReplyError(422, "residual_value cannot exceed the asset cost");
+    }
+    const chosenExpenditure = readExpenditureType(body);
+    assertAssetTypeFits(asset.assetName, assetType, 422, chosenExpenditure);
+    const paymentAccount = await requireAssetPaymentAccount(
+      userId,
+      readAssetPaymentAccount(body),
+      asset.paymentAccount,
+      422,
+    );
 
     const consultant = await prisma.user.findUnique({
       where: { id: consultantUserId },
@@ -630,8 +718,15 @@ export const enterpriseAssetsService = {
         where: { id: asset.id },
         data: {
           assetType,
-          usefulLife: body.useful_life_years,
-          residualValue: new Decimal(body.residual_value!),
+          expenditureType: chosenExpenditure ?? expenditureTypeAfterChange(
+            asset.expenditureType,
+            asset.assetType,
+            assetType,
+          ),
+          paymentAccount,
+          assignToConsultant: true,
+          usefulLife,
+          residualValue: new Decimal(residual),
           depreciationMethod: method,
           consultantReviewStatus: CONSULTANT_REVIEW_STATUS.APPROVED,
           status: ASSET_STATUS.ACTIVE,
@@ -650,41 +745,26 @@ export const enterpriseAssetsService = {
           actorName: consultant ? actorName(consultant) : "Consultant",
           consultantId: consultantUserId,
           classification,
+          paymentAccount,
           consultant_notes: body.consultant_notes ?? null,
         },
       });
 
+      await ledgerService.deletePostedByReference(userId, "ASSET_PURCHASE", asset.id, tx);
+      await ledgerPostingService.postAssetPurchase(
+        userId,
+        updated.id,
+        d(updated.purchaseCost),
+        updated.purchaseDate,
+        tx,
+        paymentAccount,
+      );
+
       return { updated, history };
     });
 
-    const payFrom = String(
-      (body as { paymentAccount?: string; paidFrom?: string }).paymentAccount ??
-        (body as { paidFrom?: string }).paidFrom ??
-        "",
-    )
-      .trim()
-      .toUpperCase();
-    if (!payFrom) {
-      throw new HttpReplyError(
-        422,
-        "paymentAccount is required on approval (CASH, BANK, or other ledger account)",
-      );
-    }
-    const { ledgerPostingService } = await import("../../services/ledgerPostingService");
-    await ledgerPostingService.postAssetPurchase(
-      userId,
-      result.updated.id,
-      Number(result.updated.purchaseCost),
-      result.updated.purchaseDate,
-      undefined,
-      payFrom,
-    );
-    const { capitalAllowanceScheduleService } = await import(
-      "./capitalAllowanceScheduleService"
-    );
-    await capitalAllowanceScheduleService
-      .regenerate(userId, result.updated.purchaseDate.getUTCFullYear())
-      .catch(() => undefined);
+    await syncBooksLedger(userId);
+    await refreshAllowanceSchedules(userId, result.updated.purchaseDate);
 
     assetEventBus.publish({
       type: "asset.approved",
@@ -696,6 +776,7 @@ export const enterpriseAssetsService = {
     return {
       success: true,
       registered_asset_id: result.updated.id,
+      paymentAccount,
       audit_event_id: result.history.id,
       notification_sent: false,
     };
@@ -712,7 +793,7 @@ export const enterpriseAssetsService = {
     if (!trimmed) throw new HttpReplyError(422, "reason is required");
 
     const asset = await findClientAsset(userId, assetId);
-    if (!asset || !asset.assignToConsultant) {
+    if (!asset || !isSubmission(asset)) {
       throw new HttpReplyError(404, "Asset submission not found");
     }
 
@@ -749,6 +830,8 @@ export const enterpriseAssetsService = {
       });
     });
 
+    await removeAssetPurchasePosting(userId, asset.id);
+
     assetEventBus.publish({
       type: "asset.returned",
       userId,
@@ -771,7 +854,7 @@ export const enterpriseAssetsService = {
     consultantNotes?: string,
   ) {
     const asset = await findClientAsset(userId, assetId);
-    if (!asset || !asset.assignToConsultant) {
+    if (!asset || !isSubmission(asset)) {
       throw new HttpReplyError(404, "Asset submission not found");
     }
 
@@ -810,6 +893,8 @@ export const enterpriseAssetsService = {
         },
       });
     });
+
+    await removeAssetPurchasePosting(userId, asset.id);
 
     assetEventBus.publish({
       type: "asset.expense_classified",
@@ -887,10 +972,7 @@ export const enterpriseAssetsService = {
 
   async getRegister(userId: string, assetId: string) {
     const asset = await findClientAsset(userId, assetId);
-    if (
-      !asset ||
-      asset.consultantReviewStatus !== CONSULTANT_REVIEW_STATUS.APPROVED
-    ) {
+    if (!asset || !isRegistered(asset)) {
       throw new HttpReplyError(404, "Registered asset not found");
     }
     const expense = await prisma.assetHistory.findFirst({
@@ -912,6 +994,9 @@ export const enterpriseAssetsService = {
       useful_life_years?: number;
       residual_value?: number;
       asset_notes?: string;
+      classification?: string;
+      assetType?: string;
+      paymentAccount?: string;
       reason_for_change: string;
     },
   ) {
@@ -921,10 +1006,7 @@ export const enterpriseAssetsService = {
     }
 
     const asset = await findClientAsset(userId, assetId);
-    if (
-      !asset ||
-      asset.consultantReviewStatus !== CONSULTANT_REVIEW_STATUS.APPROVED
-    ) {
+    if (!asset || !isRegistered(asset)) {
       throw new HttpReplyError(404, "Registered asset not found");
     }
 
@@ -976,6 +1058,45 @@ export const enterpriseAssetsService = {
       data.additionalNote = body.asset_notes;
     }
 
+    const rawType = body.classification ?? body.assetType;
+    let nextType = asset.assetType;
+    if (rawType != null) {
+      const classification = normalizeEnterpriseClassification(rawType);
+      const mapped = classification && CLASSIFICATION_TO_ASSET_TYPE[classification];
+      if (!mapped) throw new HttpReplyError(422, "Invalid classification");
+      nextType = mapped;
+    }
+    if (nextType !== asset.assetType || data.assetName != null) {
+      assertAssetTypeFits((data.assetName as string) ?? asset.assetName, nextType, 422);
+    }
+    if (nextType !== asset.assetType) {
+      changed.classification = {
+        from: ASSET_TYPE_TO_CLASSIFICATION[asset.assetType] ?? asset.assetType,
+        to: ASSET_TYPE_TO_CLASSIFICATION[nextType] ?? nextType,
+      };
+      data.assetType = nextType;
+      data.expenditureType = expenditureTypeAfterChange(
+        asset.expenditureType,
+        asset.assetType,
+        nextType,
+      );
+    }
+    const chosenExpenditure = readExpenditureType(body);
+    if (chosenExpenditure && chosenExpenditure !== asset.expenditureType) {
+      assertAssetTypeFits("", nextType, 422, chosenExpenditure);
+      changed.expenditureType = { from: asset.expenditureType, to: chosenExpenditure };
+      data.expenditureType = chosenExpenditure;
+    }
+    const paymentAccount = await resolveAssetPaymentAccount(
+      userId,
+      readAssetPaymentAccount(body),
+      422,
+    );
+    if (paymentAccount && paymentAccount !== asset.paymentAccount) {
+      changed.paymentAccount = { from: asset.paymentAccount, to: paymentAccount };
+      data.paymentAccount = paymentAccount;
+    }
+
     if (Object.keys(changed).length === 0) {
       return {
         success: true,
@@ -1009,6 +1130,17 @@ export const enterpriseAssetsService = {
         where: { id: asset.id },
         data,
       });
+      if (data.paymentAccount) {
+        await ledgerService.deletePostedByReference(userId, "ASSET_PURCHASE", asset.id, tx);
+        await ledgerPostingService.postAssetPurchase(
+          userId,
+          asset.id,
+          d(updated.purchaseCost),
+          updated.purchaseDate,
+          tx,
+          updated.paymentAccount,
+        );
+      }
       const history = await appendAssetHistory(tx, {
         userId,
         assetId: asset.id,
@@ -1024,6 +1156,9 @@ export const enterpriseAssetsService = {
       });
       return { updated, history };
     });
+
+    await syncBooksLedger(userId);
+    if (data.assetType || data.expenditureType) await refreshAllowanceSchedules(userId, asset.purchaseDate);
 
     assetEventBus.publish({
       type: "asset.updated",
@@ -1089,10 +1224,7 @@ export const enterpriseAssetsService = {
 
   async getDepreciationSchedule(userId: string, assetId: string) {
     const asset = await findClientAsset(userId, assetId);
-    if (
-      !asset ||
-      asset.consultantReviewStatus !== CONSULTANT_REVIEW_STATUS.APPROVED
-    ) {
+    if (!asset || !isRegistered(asset)) {
       throw new HttpReplyError(404, "Registered asset not found");
     }
     return buildYearSchedule(asset);
@@ -1241,6 +1373,9 @@ export const enterpriseAssetsService = {
       assetType?: string;
       depreciationMethod?: string;
       usefulLifeYears?: number;
+      residualValue?: number;
+      residual_value?: number;
+      paymentAccount?: string;
       capitalAllowanceRate?: number;
       reviewerNote?: string;
       returnReason?: string | null;
@@ -1262,18 +1397,26 @@ export const enterpriseAssetsService = {
         'decision must be "approved" or "returned_for_clarification"',
       );
     }
-    const classification =
-      (body.assetType && ASSET_TYPE_TO_CLASSIFICATION[body.assetType]) ||
-      body.assetType ||
-      "Other Asset";
-    const method =
-      INTERNAL_DEP_METHOD_TO_ENTERPRISE[body.depreciationMethod ?? ""] ??
-      "straight-line";
-    return this.approve(userId, clientId, assetId, consultantUserId, {
-      classification,
-      useful_life_years: body.usefulLifeYears,
-      depreciation_method: method,
-      consultant_notes: body.reviewerNote,
-    });
+    const asset = await findClientAsset(userId, assetId);
+    if (!asset || !isSubmission(asset)) {
+      throw new HttpReplyError(404, "Asset submission not found");
+    }
+    const paidFrom = readAssetPaymentAccount(body);
+    return this.approve(
+      userId,
+      clientId,
+      assetId,
+      consultantUserId,
+      {
+        classification: body.assetType || asset.assetType,
+        useful_life_years: body.usefulLifeYears ?? asset.usefulLife ?? undefined,
+        residual_value: body.residualValue ?? body.residual_value ?? d(asset.residualValue),
+        depreciation_method:
+          body.depreciationMethod || asset.depreciationMethod || "STRAIGHT_LINE",
+        consultant_notes: body.reviewerNote,
+        paymentAccount: paidFrom != null ? String(paidFrom) : undefined,
+        expenditureType: readExpenditureType(body),
+      },
+    );
   },
 };

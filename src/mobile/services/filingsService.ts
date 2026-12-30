@@ -7,10 +7,11 @@ import {
   saleMissingProofWhere,
 } from "../../utils/missingProof";
 import {
-  completionFromChecks,
-  filingReadinessChecks,
+  effectiveCompletedSteps,
+  filingCompletion,
   isFabricatedSubmissionReference,
 } from "../../constants/filingReadiness";
+import { syncLegacyFilingSteps } from "../../services/filingProgressService";
 import { collapseAnnualTaxPayables } from "./collapseAnnualTaxPayables";
 import {
   deriveHubFilingStatus,
@@ -181,44 +182,6 @@ async function getWhtScheduleLineCountForPeriod(
   return draft?._count.whtScheduleLines ?? 0;
 }
 
-function buildFilingCompletion(
-  p: {
-    taxType: string;
-    status?: string;
-    totalPayable: Decimal | null;
-    documentUrl: string | null;
-    evidenceVaultId: string | null;
-    receiptUrl: string | null;
-    stateOfOperation: string | null;
-    vatRegistrationNumber: string | null;
-    submittedAt: Date | null;
-    currentStep?: number;
-    completedSteps?: unknown;
-    id?: string;
-  },
-  period: PeriodRecordCompliance,
-  whtLineCount: number | null,
-): {
-  completionPercent: number;
-  completion: {
-    met: number;
-    total: number;
-    items: FilingCompletionItem[];
-  };
-} {
-  const checks = filingReadinessChecks({
-    taxType: p.taxType,
-    filingId: p.id ?? "",
-    currentStep: p.currentStep,
-    completedSteps: p.completedSteps,
-    submittedAt: p.submittedAt,
-    documentUrl: p.documentUrl,
-    receiptUrl: p.receiptUrl,
-    status: p.status,
-  });
-  return completionFromChecks(checks);
-}
-
 function buildMissingEvidenceBreakdown(
   compliance: PeriodRecordCompliance,
   salesRows: MissingEvidenceSaleRow[],
@@ -296,6 +259,7 @@ export const filingsService = {
     await taxPayablesService.ensurePayablesForUser(userId);
     await collapseAnnualTaxPayables(userId);
     await reopenPrematurelyClosedFilings(userId);
+    await syncLegacyFilingSteps(userId);
 
     const taxTypeFilter = filters?.taxType?.trim().toUpperCase();
     if (taxTypeFilter === "PIT" || taxTypeFilter === "CIT") {
@@ -445,24 +409,7 @@ export const filingsService = {
         totalPaid,
         completedSteps: p.completedSteps,
       });
-      const { completionPercent, completion } = buildFilingCompletion(
-        {
-          id: p.id,
-          taxType: p.taxType,
-          status: p.status,
-          totalPayable: p.totalPayable,
-          documentUrl: p.documentUrl,
-          evidenceVaultId: p.evidenceVaultId,
-          receiptUrl: p.receiptUrl,
-          stateOfOperation,
-          vatRegistrationNumber,
-          submittedAt: p.submittedAt,
-          currentStep: p.currentStep,
-          completedSteps: p.completedSteps,
-        },
-        periodRecordCompliance,
-        whtLineCount,
-      );
+      const { completionPercent, completion } = filingCompletion(p);
       return {
         id: p.id,
         taxType: p.taxType,
@@ -530,6 +477,7 @@ export const filingsService = {
   },
 
   async getById(userId: string, filingId: string) {
+    await syncLegacyFilingSteps(userId, filingId);
     const p = await prisma.taxPayable.findFirst({
       where: { id: filingId, userId },
       include: {
@@ -590,24 +538,7 @@ export const filingsService = {
             p.periodMonth,
           )
         : null;
-    const { completionPercent, completion } = buildFilingCompletion(
-      {
-        id: p.id,
-        taxType: p.taxType,
-        status: p.status,
-        totalPayable: p.totalPayable,
-        documentUrl: p.documentUrl,
-        evidenceVaultId: p.evidenceVaultId,
-        receiptUrl: p.receiptUrl,
-        stateOfOperation,
-        vatRegistrationNumber,
-        submittedAt: p.submittedAt,
-        currentStep: p.currentStep,
-        completedSteps: p.completedSteps,
-      },
-      periodRecordCompliance,
-      whtLineCount,
-    );
+    const { completionPercent, completion } = filingCompletion(p);
 
     const isPit = p.taxType.trim().toUpperCase() === "PIT";
     const isCit = p.taxType.trim().toUpperCase() === "CIT";
@@ -642,14 +573,14 @@ export const filingsService = {
       completionPercent,
       completion,
       currentStep: p.currentStep,
-      completedSteps: Array.isArray(p.completedSteps)
-        ? (p.completedSteps as number[])
-        : [],
+      completedSteps: effectiveCompletedSteps(p),
         submissionReference: isFabricatedSubmissionReference(p.submissionReference)
           ? undefined
           : (p.submissionReference ?? undefined),
       rrr: p.rrr ?? undefined,
       submissionProofUrl: (await toSignedFileUrl(p.submissionProofUrl)) ?? undefined,
+      submissionProofName: p.submissionProofName ?? undefined,
+      paymentReceiptName: p.paymentReceiptName ?? undefined,
       paymentReceiptUrl: (await toSignedFileUrl(p.paymentReceiptUrl)) ?? undefined,
       packageUrl: (await toSignedFileUrl(p.packageUrl)) ?? undefined,
       documents: await Promise.all(p.documents.map(async (d) => ({

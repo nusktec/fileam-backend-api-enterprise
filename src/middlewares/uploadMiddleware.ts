@@ -1,23 +1,37 @@
-import { Request, Response, NextFunction } from "express";
+import { Request, Response, NextFunction, RequestHandler } from "express";
 import multer from "multer";
 import { outJson } from "../utils/renders";
 import { MEDIA_CONFIG } from "../config/s3";
+import { normalizeSignedFileUrlsInPlace } from "../utils/signedFileUrl";
 
 const storage = multer.memoryStorage();
 
-export const uploadSingle = multer({
-  storage,
-  limits: { fileSize: MEDIA_CONFIG.MAX_FILE_SIZE },
-}).single("file");
+/** Multipart fields are parsed after the global body normaliser has run. */
+function withCanonicalFileUrls(handler: RequestHandler): RequestHandler {
+  return (req, res, next) =>
+    handler(req, res, (err?: unknown) => {
+      if (!err) normalizeSignedFileUrlsInPlace(req.body);
+      next(err);
+    });
+}
+
+export const uploadSingle = withCanonicalFileUrls(
+  multer({
+    storage,
+    limits: { fileSize: MEDIA_CONFIG.MAX_FILE_SIZE },
+  }).single("file"),
+);
 
 /** Multiple files — form field name `files` (Asset Reviews evidence upload). */
-export const uploadMultiple = multer({
-  storage,
-  limits: {
-    fileSize: MEDIA_CONFIG.MAX_FILE_SIZE,
-    files: 10,
-  },
-}).array("files", 10);
+export const uploadMultiple = withCanonicalFileUrls(
+  multer({
+    storage,
+    limits: {
+      fileSize: MEDIA_CONFIG.MAX_FILE_SIZE,
+      files: 10,
+    },
+  }).array("files", 10),
+);
 
 export function handleUploadError(
   err: unknown,

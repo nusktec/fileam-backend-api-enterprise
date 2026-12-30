@@ -1,5 +1,6 @@
 import { prisma } from "../../config/database";
-import { ASSET_ON_BOOKS_STATUSES } from "../../constants/assets";
+import { ASSET_ON_BOOKS_STATUSES, ASSET_TYPES } from "../../constants/assets";
+import { EXPENDITURE_TYPES_BY_ASSET_TYPE } from "../../constants/assetClassification";
 import { computeCapitalAllowanceForAsset } from "../../constants/citFiling";
 import {
   CAPITAL_ALLOWANCE_CLASS_LABELS,
@@ -112,6 +113,9 @@ export const capitalAllowanceService = {
         id: row.expenditureType,
         label: row.expenditureTypeLabel,
         qualifying: row.qualifying,
+        assetTypes: ASSET_TYPES.filter((t) =>
+          (EXPENDITURE_TYPES_BY_ASSET_TYPE[t] as readonly string[]).includes(row.expenditureType),
+        ),
       })),
     };
   },

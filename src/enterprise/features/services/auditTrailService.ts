@@ -170,7 +170,9 @@ export const featuresAuditTrailService = {
       reviewed: r.reviewed,
       reviewedBy: r.reviewedBy,
       reviewedAt: r.reviewedAt?.toISOString() ?? null,
-      actionUrl: `/clients/${r.clientUserId}/transactions/${r.txId}`,
+      actionUrl: r.type.startsWith("filing_")
+        ? `/clients/${r.clientUserId}/filings/${r.txId}`
+        : `/clients/${r.clientUserId}/transactions/${r.txId}`,
       highRiskRule:
         "High risk if amount > ₦500,000, an income record was deleted, or the same transaction already has a prior delete or reset.",
     }));
@@ -264,6 +266,8 @@ export const featuresAuditTrailService = {
     reason?: string;
     category: typeof AUDIT_CATEGORIES.INCOME | typeof AUDIT_CATEGORIES.EXPENSE;
     transactionDate: Date;
+    /** Overrides the computed high-risk flag. */
+    highRisk?: boolean;
   }) {
     const priorCount = await prisma.enterpriseAuditTrailEvent.count({
       where: {
@@ -272,7 +276,7 @@ export const featuresAuditTrailService = {
         type: { in: [AUDIT_EVENT_TYPES.DELETED, AUDIT_EVENT_TYPES.RESET] },
       },
     });
-    const highRisk = isHighRisk({
+    const highRisk = input.highRisk ?? isHighRisk({
       amount: input.amount,
       category: input.category,
       type: input.type,

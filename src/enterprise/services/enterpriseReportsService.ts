@@ -1,6 +1,19 @@
 import { Decimal } from "@prisma/client/runtime/library";
 import { prisma } from "../../config/database";
-import { PERCENT } from "../../constants/percentages";
+import {
+  CIT_TURNOVER_THRESHOLD_NGN,
+  PERCENT,
+  WHT_RATE_SERVICES_PERCENT,
+} from "../../constants/percentages";
+import { ASSET_ON_BOOKS_STATUSES } from "../../constants/assets";
+import { isContractorEmployment } from "../../constants/employmentTypes";
+import {
+  isEmployeeActiveInPayrollPeriod,
+  payrollPeriodKey,
+  payrollPeriodKeyFromDate,
+} from "../../constants/payrollObligations";
+import { payeFilingDueDateUtc } from "../../constants/taxPayable";
+import { normalizeMoneyAmount } from "../../utils/monetaryAmount";
 import type { FullReportData } from "../../services/template/pdfTemplates";
 import { mergePdfBuffers } from "../../utils/mergePdfBuffers";
 import type { ParsedDateRange } from "../../utils/dateRangeQuery";
@@ -100,6 +113,43 @@ export async function getVatPaymentReport(
   };
 }
 
+/**
+ * Same definition as `cit.fixedAssetsProxy` in the mobile taxComputationService:
+ * year classification inputs, then the eligibility profile, then the cost of
+ * assets on the books.
+ */
+async function resolveFixedAssetsProxy(
+  linkedUserId: string,
+  year: number,
+): Promise<{ fixedAssetsProxy: number; fixedAssetsSource: string }> {
+  const { resolveCitClassificationInputsForYear } = await import(
+    "../../mobile/services/citClassificationInputsService"
+  );
+  const inputs = await resolveCitClassificationInputsForYear(linkedUserId, year);
+  if (inputs?.fixedAssets != null) {
+    return {
+      fixedAssetsProxy: inputs.fixedAssets,
+      fixedAssetsSource: inputs.fixedAssetsSource ?? "profile",
+    };
+  }
+  const { buildTaxEligibilityProfileForUser } = await import(
+    "../../mobile/services/taxEligibilityService"
+  );
+  const taxProfile = await buildTaxEligibilityProfileForUser(linkedUserId);
+  const profileAssets = taxProfile?.taxEligibility.inputs.totalFixedAssets;
+  if (profileAssets != null) {
+    return { fixedAssetsProxy: profileAssets, fixedAssetsSource: "profile" };
+  }
+  const rows = await prisma.asset.findMany({
+    where: { userId: linkedUserId, status: { in: [...ASSET_ON_BOOKS_STATUSES] } },
+    select: { purchaseCost: true },
+  });
+  return {
+    fixedAssetsProxy: rows.reduce((s, a) => s + decimalToNumber(a.purchaseCost), 0),
+    fixedAssetsSource: "profile",
+  };
+}
+
 export async function getCitComputationReport(
   linkedUserId: string,
   range?: { start: Date; end: Date; year: number; period: { from: string; to: string; label: string } },
@@ -114,6 +164,10 @@ export async function getCitComputationReport(
         end: new Date(Date.UTC(year, 11, 31, 23, 59, 59, 999)),
       });
   const profile = await resolveClientTaxProfile(linkedUserId);
+  const { fixedAssetsProxy, fixedAssetsSource } = await resolveFixedAssetsProxy(
+    linkedUserId,
+    year,
+  );
   const taxableProfit = Math.max(0, books.profit);
   const citRate = profile.citRate;
   const citPayable = profile.citApplicable
@@ -126,10 +180,17 @@ export async function getCitComputationReport(
     citRate,
     citPayable,
     classification: profile.citClassification,
+    fixedAssetsProxy,
     breakdown: {
       status: profile.citApplicable ? "APPLICABLE" : "NOT_APPLICABLE",
       citRate,
       citPayable,
+      fixedAssetsProxy,
+      fixedAssetsSource,
+      citThreshold: CIT_TURNOVER_THRESHOLD_NGN,
+      // This computation applies no allowances or losses (taxAdjustments is 0).
+      capitalAllowances: 0,
+      lossCarryForward: 0,
     },
     period: range?.period ?? { from: `${year}-01-01`, to: `${year}-12-31`, label: String(year) },
   };
@@ -170,12 +231,141 @@ export async function getTaxWithholdingReport(
   return getWhtReport(linkedUserId, range);
 }
 
+type PayrollTermsRow = {
+  basicSalary: Decimal;
+  housingAllowance: Decimal;
+  transportAllowance: Decimal;
+  mealAllowance: Decimal;
+  otherAllowances: Decimal;
+  stateOfResidence: string | null;
+  employmentType: string;
+  annualHouseRent: Decimal;
+  nhf: boolean;
+  nhisHealthInsuranceMonthly: Decimal;
+  lifeAssurancePremiumMonthly: Decimal;
+  mortgageInterestMonthly: Decimal;
+};
+
+function payrollTerms(row: PayrollTermsRow) {
+  return {
+    basicSalary: decimalToNumber(row.basicSalary),
+    housingAllowance: decimalToNumber(row.housingAllowance),
+    transportAllowance: decimalToNumber(row.transportAllowance),
+    mealAllowance: decimalToNumber(row.mealAllowance),
+    otherAllowances: decimalToNumber(row.otherAllowances),
+    stateOfResidence: row.stateOfResidence,
+    employmentType: row.employmentType,
+    annualHouseRent: decimalToNumber(row.annualHouseRent),
+    nhf: row.nhf,
+    nhisHealthInsuranceMonthly: decimalToNumber(row.nhisHealthInsuranceMonthly),
+    lifeAssurancePremiumMonthly: decimalToNumber(row.lifeAssurancePremiumMonthly),
+    mortgageInterestMonthly: decimalToNumber(row.mortgageInterestMonthly),
+  };
+}
+
+/** Upper bound on payroll months summed for one custom date range. */
+const MAX_PAYE_REPORT_MONTHS = 240;
+
+/**
+ * Totals payroll obligations for every payroll month in the requested range.
+ * Read-only: frozen snapshots are reused and other months are computed from
+ * the terms in effect, without freezing new snapshots.
+ */
 export async function getPayeComputationReport(
   linkedUserId: string,
-  range?: { period: { from: string; to: string; label: string } },
+  range?: {
+    start?: Date;
+    end?: Date;
+    year?: number;
+    month?: number | null;
+    period: { from: string; to: string; label: string };
+  },
 ) {
-  const { employeesService } = await import("../../mobile/services/employeesService");
-  const obligations = await employeesService.getObligations(linkedUserId);
+  const { computeEmployeePeriodAmounts } = await import(
+    "../../mobile/services/prospectiveTermsService"
+  );
+  const fallbackYear = range?.year ?? new Date().getUTCFullYear();
+  const start = range?.start ?? new Date(Date.UTC(fallbackYear, 0, 1));
+  const end = range?.end ?? new Date(Date.UTC(fallbackYear, 11, 31));
+  const startKey = payrollPeriodKey(start.getUTCFullYear(), start.getUTCMonth() + 1);
+  const endYear = end.getUTCFullYear();
+  const endMonth = end.getUTCMonth() + 1;
+  const endKey = payrollPeriodKey(endYear, endMonth);
+
+  const [employees, settings] = await Promise.all([
+    prisma.employee.findMany({
+      where: { userId: linkedUserId },
+      include: {
+        termsHistory: { orderBy: { effectiveFrom: "desc" } },
+        payrollSnapshots: { where: { periodKey: { gte: startKey, lte: endKey } } },
+      },
+    }),
+    prisma.payrollSettings.findUnique({
+      where: { userId: linkedUserId },
+      select: { isNhfApplicable: true },
+    }),
+  ]);
+  const nhfApplicable = settings?.isNhfApplicable !== false;
+
+  let totalPaye = 0;
+  let totalPension = 0;
+  let totalContractorWht = 0;
+  for (const e of employees) {
+    const hiredKey = payrollPeriodKeyFromDate(e.startDate);
+    const firstKey = hiredKey > startKey ? hiredKey : startKey;
+    if (firstKey > endKey) continue;
+    const snapshots = new Map(e.payrollSnapshots.map((s) => [s.periodKey, s]));
+    let [y, m] = firstKey.split("-").map(Number) as [number, number];
+    for (let i = 0; i < MAX_PAYE_REPORT_MONTHS; i++) {
+      const key = payrollPeriodKey(y, m);
+      if (key > endKey) break;
+      m += 1;
+      if (m > 12) {
+        m = 1;
+        y += 1;
+      }
+      if (!isEmployeeActiveInPayrollPeriod(e.startDate, key)) continue;
+
+      const terms = payrollTerms(
+        e.termsHistory.find((t) => t.effectiveFrom <= key) ?? e,
+      );
+      const frozen = snapshots.get(key);
+      const amounts = frozen
+        ? {
+            gross: decimalToNumber(frozen.gross),
+            paye: decimalToNumber(frozen.paye),
+            pensionEmployee: decimalToNumber(frozen.pensionEmployee),
+            pensionEmployer: decimalToNumber(frozen.pensionEmployer),
+          }
+        : computeEmployeePeriodAmounts(terms, nhfApplicable);
+
+      if (isContractorEmployment(terms.employmentType)) {
+        totalContractorWht += (amounts.gross * WHT_RATE_SERVICES_PERCENT) / PERCENT;
+        continue;
+      }
+      totalPaye += amounts.paye;
+      totalPension += amounts.pensionEmployee + amounts.pensionEmployer;
+    }
+  }
+
+  const obligations = {
+    paye: {
+      amount: normalizeMoneyAmount(totalPaye),
+      status: "Pending",
+      dueDate: payeFilingDueDateUtc(endYear, endMonth),
+      note: "Universal Nigeria PAYE 2026: AGI from salary components; pension on basic+housing+transport; NHF 2.5% of basic; NHIS monthly×12; rent relief min(20%×rent, ₦500k). Contractors excluded.",
+    },
+    contractorWht: {
+      amount: normalizeMoneyAmount(totalContractorWht),
+      status: "Pending",
+      note: `Estimated WHT on professional fees at ${WHT_RATE_SERVICES_PERCENT}% of gross (Contract employment).`,
+    },
+    pension: {
+      amount: normalizeMoneyAmount(totalPension),
+      status: "Pending",
+      note: "Employee (8%) + Employer (10%); contractors excluded from pension totals here.",
+    },
+  };
   return {
     payeAmount: obligations.paye.amount,
     dueDate: obligations.paye.dueDate,

@@ -22,6 +22,7 @@ import {
 
 import * as process from "process";
 import { catchError, error404, errorHandler } from "./middlewares/errorHandler";
+import { signedFileUrlMiddleware } from "./middlewares/signedFileUrlMiddleware";
 
 import { runSeed } from "./seed/seed";
 
@@ -98,6 +99,8 @@ app.use(cookieParser());
 app.use(express.static(path.join(__dirname, "public")));
 
 const API_VERSION = process.env.API_VERSION || "1";
+
+app.use(`/api/v${API_VERSION}`, signedFileUrlMiddleware);
 
 app.use(`/api/v${API_VERSION}/mobile`, mobileRoutes);
 app.use(`/api/v${API_VERSION}/enterprise`, enterpriseRoutes);

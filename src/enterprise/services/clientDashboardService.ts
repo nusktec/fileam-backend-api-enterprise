@@ -2,11 +2,69 @@ import { Decimal } from "@prisma/client/runtime/library";
 import { prisma } from "../../config/database";
 import { PERCENT } from "../../constants/percentages";
 import { storedClientCitRate } from "./clientCitRate";
-import { buildTaxPersonaGuidancePayload } from "../../constants/taxPersona";
+import { buildTaxGuidanceLines, buildTaxPersonaGuidancePayload } from "../../constants/taxPersona";
 
 function decimalToNumber(d: Decimal | null | undefined): number {
   if (d == null) return 0;
   return Number(d);
+}
+
+type DashboardPayable = {
+  totalPayable: Decimal;
+  payments: Array<{ amountPaid: Decimal }>;
+  status: string;
+  submittedAt: Date | null;
+  filingDueDate: Date;
+  periodYear: number;
+  periodMonth: number;
+};
+
+/** Shared by the client dashboard and the enterprise home total. */
+function evaluateDashboardPayable(p: DashboardPayable, today: Date) {
+  const totalPayable = decimalToNumber(p.totalPayable);
+  const totalPaid = p.payments.reduce(
+    (s, r) => s + decimalToNumber(r.amountPaid),
+    0,
+  );
+  const due = new Date(p.filingDueDate);
+  due.setHours(0, 0, 0, 0);
+
+  let status: "Pending" | "Overdue" | "Filed" = "Pending";
+  if (p.status === "paid" || totalPaid >= totalPayable || p.submittedAt) {
+    status = "Filed";
+  } else if (due < today) {
+    status = "Overdue";
+  }
+
+  const taxDueThisMonth =
+    p.periodYear === today.getFullYear() &&
+    p.periodMonth === today.getMonth() + 1 &&
+    status !== "Filed"
+      ? totalPayable - totalPaid
+      : 0;
+  return { totalPayable, status, taxDueThisMonth };
+}
+
+/** Same figure as `metricData.taxDueThisMonth`, summed over the given clients. */
+export async function sumClientsTaxDueThisMonth(
+  linkedUserIds: string[],
+): Promise<number> {
+  const ids = [...new Set(linkedUserIds)];
+  if (ids.length === 0) return 0;
+  const today = new Date();
+  today.setHours(0, 0, 0, 0);
+  const payables = await prisma.taxPayable.findMany({
+    where: {
+      userId: { in: ids },
+      periodYear: today.getFullYear(),
+      periodMonth: today.getMonth() + 1,
+    },
+    include: { payments: { where: { status: "completed" } } },
+  });
+  return payables.reduce(
+    (sum, p) => sum + evaluateDashboardPayable(p, today).taxDueThisMonth,
+    0,
+  );
 }
 
 export async function getClientDashboard(linkedUserId: string) {
@@ -96,22 +154,10 @@ export async function getClientDashboard(linkedUserId: string) {
   };
 
   for (const p of payables) {
-    const totalPayable = decimalToNumber(p.totalPayable);
-    const totalPaid = p.payments.reduce(
-      (s, r) => s + decimalToNumber(r.amountPaid),
-      0,
-    );
-    const due = new Date(p.filingDueDate);
-    due.setHours(0, 0, 0, 0);
-
-    let status: "Pending" | "Overdue" | "Filed" = "Pending";
-    if (p.status === "paid" || totalPaid >= totalPayable || p.submittedAt) {
-      status = "Filed";
-      filingsCompleted++;
-    } else {
-      if (due < today) status = "Overdue";
-      filingInProgress++;
-    }
+    const evaluated = evaluateDashboardPayable(p, today);
+    const { totalPayable, status } = evaluated;
+    if (status === "Filed") filingsCompleted++;
+    else filingInProgress++;
 
     taxObligations.push({
       taxType: p.taxType,
@@ -120,9 +166,7 @@ export async function getClientDashboard(linkedUserId: string) {
       status,
     });
 
-    if (p.periodYear === thisYear && p.periodMonth === thisMonth && status !== "Filed") {
-      taxDueThisMonth += totalPayable - totalPaid;
-    }
+    taxDueThisMonth += evaluated.taxDueThisMonth;
 
     const key = p.taxType in breakdown ? p.taxType : "total";
     if (key in breakdown) {
@@ -182,6 +226,7 @@ export async function getClientDashboard(linkedUserId: string) {
     user.solopreneurRegistration,
   );
   taxPersonaGuidance.applicableTaxes = profile.applicableTaxes;
+  taxPersonaGuidance.taxes = buildTaxGuidanceLines(profile.applicableTaxes);
 
   return {
     businessName,

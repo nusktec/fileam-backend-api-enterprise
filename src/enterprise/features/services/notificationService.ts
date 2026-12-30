@@ -1,7 +1,21 @@
+import type { EnterpriseNotification as NotificationRow } from "@prisma/client";
 import { prisma } from "../../../config/database";
 import { HttpReplyError } from "../../../utils/httpReplyError";
 import { HttpStatusCode } from "../../../interfaces/system";
 import { parsePositiveInt } from "../utils";
+import {
+  DEADLINE_ALERT_TYPES,
+  OLDER_ALERT_DAYS,
+  clearAlertsForFiling,
+  daysBetween,
+  formatMoney,
+  normalizeActionUrl,
+  normalizeNotifications,
+  reconcileDeadlineAlerts,
+  storedBody,
+  transactionDedupeKey,
+  type LiveAlert,
+} from "./notificationContent";
 
 export const NOTIFICATION_TYPES = [
   "filing_due",
@@ -50,6 +64,7 @@ function mapRow(row: {
     type: row.type,
     title: row.title,
     body: row.body,
+    message: row.body,
     clientId: row.clientId,
     clientName: row.clientName,
     read: row.read,
@@ -121,11 +136,13 @@ export async function notifyConsultant(input: NotifyInput): Promise<void> {
         consultantUserId: input.consultantUserId,
         type: input.type,
         title: input.title,
-        body: input.body,
+        body: storedBody(input),
         clientId: input.clientId ?? null,
         clientName: input.clientName ?? null,
-        actionUrl: input.actionUrl ?? null,
-        dedupeKey: input.dedupeKey ?? null,
+        actionUrl: normalizeActionUrl(input),
+        dedupeKey:
+          input.dedupeKey ??
+          transactionDedupeKey(input.type, input.actionUrl, input.consultantUserId),
       },
     });
   } catch {
@@ -167,6 +184,72 @@ export async function notifyClientConsultants(
   }
 }
 
+type FeedItem = NotificationRow & { memberIds: string[]; grouped: boolean };
+
+function isOlderAlert(a: LiveAlert, now: Date): boolean {
+  return a.subject != null && daysBetween(a.subject.dueDate, now) > OLDER_ALERT_DAYS;
+}
+
+function groupAlerts(clientId: string, alerts: LiveAlert[]): FeedItem {
+  const sorted = [...alerts].sort(
+    (a, b) => b.subject!.dueDate.getTime() - a.subject!.dueDate.getTime(),
+  );
+  const lead = sorted[0]!;
+  const subjects = sorted.map((a) => a.subject!);
+  const total = subjects.reduce((s, x) => s + x.amount, 0);
+  const labels = [...new Set(subjects.map((s) => s.label))].join(", ");
+  const newest = subjects[0]!.period;
+  const oldest = subjects[subjects.length - 1]!.period;
+  const span = newest === oldest ? newest : `${oldest} to ${newest}`;
+  const noun = subjects.every((s) => s.kind === "remittance")
+    ? "remittances"
+    : subjects.every((s) => s.kind === "return")
+      ? "returns"
+      : "returns and remittances";
+  const name = lead.row.clientName?.trim();
+  const linked = sorted.find((a) => a.subject!.kind === "return") ?? lead;
+  return {
+    ...lead.row,
+    type: lead.subject!.kind === "return" ? "filing_overdue" : lead.row.type,
+    title: `${sorted.length} older ${noun} overdue`,
+    body: `${name ? `${name} has` : "There are"} ${sorted.length} older overdue ${noun} (${labels}) for ${span}, totalling ${formatMoney(total, lead.subject!.currency)}.`,
+    actionUrl: linked.subject!.actionUrl,
+    read: sorted.every((a) => a.row.read),
+    createdAt: new Date(Math.max(...sorted.map((a) => a.row.createdAt.getTime()))),
+    clientId,
+    memberIds: sorted.map((a) => a.row.id),
+    grouped: true,
+  };
+}
+
+function feedFromAlerts(alerts: LiveAlert[], now: Date): FeedItem[] {
+  const single = (row: NotificationRow): FeedItem => ({ ...row, memberIds: [row.id], grouped: false });
+  const older = new Map<string, LiveAlert[]>();
+  const items: FeedItem[] = [];
+  for (const a of alerts) {
+    if (isOlderAlert(a, now)) {
+      const id = a.subject!.clientId;
+      older.set(id, [...(older.get(id) ?? []), a]);
+    } else {
+      items.push(single(a.row));
+    }
+  }
+  for (const [clientId, list] of older) {
+    items.push(list.length > 1 ? groupAlerts(clientId, list) : single(list[0]!.row));
+  }
+  return items;
+}
+
+async function alertFeed(consultantUserId: string): Promise<FeedItem[]> {
+  const now = new Date();
+  return feedFromAlerts(await reconcileDeadlineAlerts({ consultantUserId }, now), now);
+}
+
+/** Removes alerts for a return once it has been filed or paid. */
+export async function clearFilingAlerts(filingId: string): Promise<void> {
+  await clearAlertsForFiling(filingId);
+}
+
 export const featuresNotificationService = {
   async list(
     consultantUserId: string,
@@ -178,27 +261,46 @@ export const featuresNotificationService = {
       query.unreadOnly === true ||
       String(query.unreadOnly ?? "").toLowerCase() === "true";
 
-    const where = {
+    const alerts = await alertFeed(consultantUserId);
+    const othersWhere = {
       consultantUserId,
+      type: { notIn: DEADLINE_ALERT_TYPES },
       ...(unreadOnly ? { read: false } : {}),
     };
-
-    const [rows, total, unreadCount] = await Promise.all([
+    const [others, otherTotal, otherUnread] = await Promise.all([
       prisma.enterpriseNotification.findMany({
-        where,
+        where: othersWhere,
         orderBy: { createdAt: "desc" },
-        skip: (page - 1) * limit,
-        take: limit,
+        take: page * limit,
       }),
-      prisma.enterpriseNotification.count({ where }),
+      prisma.enterpriseNotification.count({ where: othersWhere }),
       prisma.enterpriseNotification.count({
-        where: { consultantUserId, read: false },
+        where: { consultantUserId, type: { notIn: DEADLINE_ALERT_TYPES }, read: false },
       }),
     ]);
 
+    const unreadAlerts = alerts.filter((a) => !a.read);
+    const visibleAlerts = unreadOnly ? unreadAlerts : alerts;
+    const merged: FeedItem[] = [
+      ...visibleAlerts,
+      ...others.map((o) => ({ ...o, memberIds: [o.id], grouped: false })),
+    ].sort((a, b) => b.createdAt.getTime() - a.createdAt.getTime());
+    const pageItems = merged.slice((page - 1) * limit, page * limit);
+    const normalized = await normalizeNotifications(pageItems);
+    const total = otherTotal + visibleAlerts.length;
+
     return {
-      notifications: rows.map(mapRow),
-      unreadCount,
+      notifications: normalized.map((row, i) => {
+        const item = pageItems[i]!;
+        return item.grouped
+          ? {
+              ...mapRow({ ...row, body: item.body, actionUrl: item.actionUrl }),
+              groupedCount: item.memberIds.length,
+              notificationIds: item.memberIds,
+            }
+          : mapRow(row);
+      }),
+      unreadCount: otherUnread + unreadAlerts.length,
       total,
       page,
       totalPages: Math.max(1, Math.ceil(total / limit)),
@@ -206,22 +308,35 @@ export const featuresNotificationService = {
   },
 
   async unreadCount(consultantUserId: string) {
-    const unreadCount = await prisma.enterpriseNotification.count({
-      where: { consultantUserId, read: false },
+    const alerts = await alertFeed(consultantUserId);
+    const otherUnread = await prisma.enterpriseNotification.count({
+      where: { consultantUserId, type: { notIn: DEADLINE_ALERT_TYPES }, read: false },
     });
-    return { unreadCount };
+    return { unreadCount: otherUnread + alerts.filter((a) => !a.read).length };
   },
 
   async markRead(consultantUserId: string, notificationId: string) {
     const row = await prisma.enterpriseNotification.findFirst({
       where: { id: notificationId, consultantUserId },
-      select: { id: true, read: true },
+      select: { id: true, read: true, type: true },
     });
     if (!row) {
       throw new HttpReplyError(HttpStatusCode.NOT_FOUND, "Notification not found");
     }
+    if (DEADLINE_ALERT_TYPES.includes(row.type)) {
+      const group = (await alertFeed(consultantUserId)).find(
+        (a) => a.grouped && a.memberIds.includes(row.id),
+      );
+      if (group) {
+        await prisma.enterpriseNotification.updateMany({
+          where: { id: { in: group.memberIds }, consultantUserId, read: false },
+          data: { read: true, readAt: new Date() },
+        });
+        return;
+      }
+    }
     if (!row.read) {
-      await prisma.enterpriseNotification.update({
+      await prisma.enterpriseNotification.updateMany({
         where: { id: row.id },
         data: { read: true, readAt: new Date() },
       });
@@ -229,10 +344,11 @@ export const featuresNotificationService = {
   },
 
   async markAllRead(consultantUserId: string) {
-    const result = await prisma.enterpriseNotification.updateMany({
+    const { unreadCount } = await this.unreadCount(consultantUserId);
+    await prisma.enterpriseNotification.updateMany({
       where: { consultantUserId, read: false },
       data: { read: true, readAt: new Date() },
     });
-    return { updatedCount: result.count };
+    return { updatedCount: unreadCount };
   },
 };

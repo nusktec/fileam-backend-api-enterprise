@@ -287,10 +287,18 @@ export type ClientPlRange = { start: Date; end: Date };
 
 /** Profit & loss for a client in [start, end] (inclusive by date). */
 export async function getClientPlBreakdown(userId: string, range: ClientPlRange) {
-  const start = new Date(range.start);
-  start.setHours(0, 0, 0, 0);
-  const end = new Date(range.end);
-  end.setHours(23, 59, 59, 999);
+  // Callers pass either UTC or server-local day boundaries.
+  const calendarDay = (d: Date, endOfDay: boolean) => {
+    const utc =
+      (d.getUTCHours() === 0 && d.getUTCMinutes() === 0) ||
+      (d.getUTCHours() === 23 && d.getUTCMinutes() === 59);
+    const [y, m, dd] = utc
+      ? [d.getUTCFullYear(), d.getUTCMonth(), d.getUTCDate()]
+      : [d.getFullYear(), d.getMonth(), d.getDate()];
+    return endOfDay ? new Date(Date.UTC(y, m, dd, 23, 59, 59, 999)) : new Date(Date.UTC(y, m, dd));
+  };
+  const start = calendarDay(new Date(range.start), false);
+  const end = calendarDay(new Date(range.end), true);
 
   const books = await getClientBooks(userId, { start, end });
   const year = start.getUTCFullYear();
@@ -314,7 +322,7 @@ export async function getClientPlBreakdown(userId: string, range: ClientPlRange)
       grossProfit: m.revenue - m.costOfSales,
       payroll: m.payroll,
       depreciation: m.depreciation,
-      ebitda: m.revenue - m.costOfSales - m.payroll,
+      ebitda: m.revenue - (m.expenses - m.depreciation),
       otherIncome: m.otherIncome,
       expenses: m.expenses,
       profitBeforeTax: monthProfitBeforeTax,
@@ -336,11 +344,11 @@ export async function getClientPlBreakdown(userId: string, range: ClientPlRange)
 
   const formulas = {
     netProfit:
-      "revenue excluding VAT − operating expenses excluding VAT − payroll (6110/6120) − depreciation; asset purchases excluded",
+      "revenue excluding VAT + other income − cost of sales − operating expenses excluding VAT − payroll (6110/6120) − depreciation; same journals as the trial balance; asset purchases excluded",
     profitMarginPercent:
       "round((netProfit ÷ revenueTotal) × 100, 1 decimal) or 0 if revenue is 0",
     revenueByCategory: "Per live sale: add amount (ex VAT) to bucket category || 'Uncategorized'",
-    expensesByCategory: "Per live operating expense: add amount (ex VAT); payroll and depreciation added",
+    expensesByCategory: "Per live operating expense: add amount (ex VAT); cost of stock sold, payroll and depreciation added",
   };
 
   return {

@@ -159,7 +159,12 @@ export const approveAssetReview = async (
 ): Promise<void> => {
   try {
     const userId = getAuthUserId(req);
-    const data = await assetReviewsService.approveReview(userId, paramId(req));
+    const { readAssetPaymentAccount } = await import("../../constants/assetClassification");
+    const data = await assetReviewsService.approveReview(
+      userId,
+      paramId(req),
+      readAssetPaymentAccount(req.body),
+    );
     res
       .status(HttpStatusCode.OK)
       .json(outJson(true, "Review approved successfully.", data));

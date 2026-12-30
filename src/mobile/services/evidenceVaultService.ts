@@ -15,6 +15,16 @@ import {
   taxLinkedRecordDocumentId,
 } from "../../constants/evidenceVault";
 import { assessVaultFile } from "../../utils/vaultFileType";
+import {
+  bytesToKb,
+  fileIdentity,
+  fileKeyForSize,
+  getSuppliedFileSizes,
+  rememberSuppliedFileSize,
+  getFileSize,
+  getFileSizes,
+  resolveFileSize,
+} from "../../utils/fileSize";
 
 function decimalToNumber(d: Decimal | null | undefined): number {
   if (d == null) return 0;
@@ -35,6 +45,9 @@ export type VaultDocument = {
   source: string;
   date: Date;
   fileSizeKb: number | null;
+  /** Bytes; filled by withFileSizes. */
+  fileSize?: number | null;
+  fileSizeAvailable?: boolean;
   documentUrl: string | null;
   evidenceVaultId: string | null;
   downloadPath?: string | null;
@@ -67,6 +80,13 @@ function buildDedupeKey(
 ): string {
   const urlPart = (documentUrl ?? "").trim().toLowerCase() || kind || "default";
   return `${category}|${linkedKey}|${urlPart}`;
+}
+
+/** Rows with this dedupe prefix only hold a link override for an auto-aggregated doc. */
+const AUTO_LINK_PREFIX = "auto-link|";
+
+function isAutoLinkRow(row: { origin: string; dedupeKey: string }): boolean {
+  return row.origin === "AUTO" && row.dedupeKey.startsWith(AUTO_LINK_PREFIX);
 }
 
 /** Business name for the vault owner (auto evidence + create fallback). */
@@ -361,6 +381,27 @@ async function resolveByLinkedRecord(
   }
 
   return null;
+}
+
+const CIT_REPORT_PATH = /\/mobile\/filings\/cit\/reports\/files\/([^/?#]+)\?(?:[^#]*&)?year=(\d{4})/;
+const generatedSizes = new Map<string, { bytes: number; expires: number }>();
+
+/** Size of a PDF this API renders on demand for the given link. */
+async function generatedFileSize(userId: string, url: string): Promise<number | null> {
+  const m = CIT_REPORT_PATH.exec(url);
+  if (!m) return null;
+  const key = `${userId}|${m[1]}|${m[2]}`;
+  const hit = generatedSizes.get(key);
+  if (hit && hit.expires > Date.now()) return hit.bytes;
+  try {
+    const { citReportsService } = await import("./citReportsService");
+    const { buffer } = await citReportsService.file(userId, m[1]!, m[2]);
+    if (generatedSizes.size > 2000) generatedSizes.clear();
+    generatedSizes.set(key, { bytes: buffer.length, expires: Date.now() + 10 * 60 * 1000 });
+    return buffer.length;
+  } catch {
+    return null;
+  }
 }
 
 export const evidenceVaultService = {
@@ -761,6 +802,16 @@ export const evidenceVaultService = {
     }
 
     for (const row of stored) {
+      if (isAutoLinkRow(row)) {
+        const target = docs.find(
+          (d) => d.id === row.dedupeKey.slice(AUTO_LINK_PREFIX.length),
+        );
+        if (target) {
+          target.linkedRecord = row.linkedRecord;
+          target.linkedRecordDocumentId = row.linkedRecordDocumentId;
+        }
+        continue;
+      }
       pushDoc(docs, seen, toVaultFromRow(row, businessName), searchLower);
     }
 
@@ -803,13 +854,195 @@ export const evidenceVaultService = {
       const row = await prisma.evidenceVaultDocument.findFirst({
         where: { id, userId },
       });
-      if (row) {
+      if (row && isAutoLinkRow(row)) {
+        compositeId = row.dedupeKey.slice(AUTO_LINK_PREFIX.length);
+      } else if (row) {
         const businessName = await resolveBusinessName(userId);
         return toVaultFromRow(row, businessName);
       }
     }
     const list = await this.listDocuments(userId, {});
-    return list.find((d) => d.id === compositeId) ?? null;
+    const hit = list.find((d) => d.id === compositeId);
+    if (hit || !/^doc-/i.test(compositeId)) return hit ?? null;
+    const ref = compositeId.toLowerCase();
+    return list.find((d) => d.documentId?.toLowerCase() === ref) ?? null;
+  },
+
+  /**
+   * Fills fileSize (bytes) and fileSizeKb from recorded sizes, generated
+   * reports, the stored object or the external host. Kept separate so
+   * internal lookups skip storage calls.
+   */
+  async withFileSizes(
+    userId: string,
+    docs: VaultDocument[],
+  ): Promise<VaultDocument[]> {
+    if (docs.length === 0) return docs;
+    const urls = docs.map((d) => d.documentUrl).filter((u): u is string => Boolean(u));
+    const keys = Array.from(
+      new Set(urls.map(fileKeyForSize).filter((k): k is string => Boolean(k))),
+    );
+    const [filingDocs, vaultRows, companyRows, supplied] = await Promise.all([
+      prisma.filingDocument.findMany({
+        where: {
+          taxPayable: { userId },
+          bytes: { gt: 0 },
+          OR: [{ fileKey: { in: keys } }, { fileUrl: { in: urls } }],
+        },
+        select: { fileKey: true, fileUrl: true, bytes: true },
+      }),
+      prisma.evidenceVaultDocument.findMany({
+        where: { userId, fileSizeKb: { gt: 0 }, documentUrl: { not: null } },
+        select: { documentUrl: true, fileSizeKb: true },
+      }),
+      prisma.enterpriseEvidenceDocument.findMany({
+        where: {
+          company: { linkedUserId: userId },
+          fileSizeKb: { gt: 0 },
+          fileUrl: { not: null },
+        },
+        select: { fileUrl: true, fileSizeKb: true },
+      }),
+      getSuppliedFileSizes(userId, urls),
+    ]);
+
+    const recorded = new Map<string, number>();
+    for (const f of filingDocs) {
+      if (!f.bytes) continue;
+      if (f.fileKey) recorded.set(`bucket:${f.fileKey}`, f.bytes);
+      const id = fileIdentity(f.fileUrl);
+      if (id) recorded.set(id, f.bytes);
+    }
+    for (const url of new Set(urls)) {
+      const bytes = await generatedFileSize(userId, url);
+      if (bytes != null) recorded.set(fileIdentity(url)!, bytes);
+    }
+
+    // A size given for the same file on another record.
+    const knownKb = new Map<string, number>(supplied);
+    const remember = (url: string | null, kb: number | null) => {
+      const id = fileIdentity(url);
+      if (id && kb) knownKb.set(id, kb);
+    };
+    for (const r of companyRows) remember(r.fileUrl, r.fileSizeKb);
+    for (const r of vaultRows) remember(r.documentUrl, r.fileSizeKb);
+
+    const recordedFor = (d: VaultDocument) => {
+      const id = fileIdentity(d.documentUrl);
+      return id ? recorded.get(id) : undefined;
+    };
+    const measured = await getFileSizes(
+      docs.filter((d) => recordedFor(d) == null).map((d) => d.documentUrl),
+    );
+    return docs.map((d) => {
+      const id = fileIdentity(d.documentUrl);
+      return {
+        ...d,
+        ...resolveFileSize(
+          recordedFor(d) ?? (d.documentUrl ? measured.get(d.documentUrl) : null),
+          d.fileSizeKb || (id ? knownKb.get(id) : null),
+        ),
+      };
+    });
+  },
+
+  /**
+   * Links any document the vault lists expose to a record. Accepts the row
+   * UUID, doc-<uuid>, DOC-XXXXXXXX refs, composite ids (sale-<uuid>, ...) and
+   * other ids shown on list items. All lookups are scoped to userId.
+   */
+  async linkDocument(
+    userId: string,
+    rawId: string,
+    recordType: string,
+    recordId: string,
+  ): Promise<{ id: string } | null> {
+    const id = rawId.trim();
+    if (!id) return null;
+    const lower = id.toLowerCase();
+    const same = (v: string | null | undefined) =>
+      v != null && v.trim().toLowerCase() === lower;
+    const link = {
+      linkedRecord: recordId,
+      linkedRecordDocumentId: `${recordType}:${recordId}`,
+    };
+    const linkRow = async (rowId: string) => {
+      await prisma.evidenceVaultDocument.updateMany({
+        where: { id: rowId, userId },
+        data: link,
+      });
+      return { id: rowId };
+    };
+
+    const rows = (
+      await prisma.evidenceVaultDocument.findMany({
+        where: { userId },
+        orderBy: { uploadedDate: "desc" },
+      })
+    ).filter((r) => !isAutoLinkRow(r));
+    const direct =
+      rows.find((r) => same(r.id) || same(`doc-${r.id}`)) ??
+      rows.find((r) => same(r.documentId));
+    if (direct) return linkRow(direct.id);
+
+    const docs = await this.listDocuments(userId, {});
+    // Transaction evidence lists use sale-doc-/expense-doc- ids.
+    const alias = lower.replace(/^(sale|expense)-doc-/, "$1-");
+    const uuidIn = (d: VaultDocument) =>
+      d.id.match(/[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}/i)?.[0];
+
+    const doc =
+      docs.find((d) => d.id.toLowerCase() === alias) ??
+      docs.find((d) => same(d.documentId));
+    let target = doc;
+    if (!target) {
+      const byVaultId = rows.find((r) => same(r.evidenceVaultId));
+      if (byVaultId) return linkRow(byVaultId.id);
+      target = docs.find((d) => same(d.evidenceVaultId));
+    }
+    if (!target) {
+      // Several items can share a record; prefer the record's primary document.
+      const ordered = [...docs].sort(
+        (a, b) =>
+          Number(b.id === b.linkedRecord) - Number(a.id === a.linkedRecord),
+      );
+      target =
+        ordered.find((d) => same(d.linkedRecordDocumentId)) ??
+        ordered.find((d) => same(d.linkedRecord)) ??
+        ordered.find((d) => same(uuidIn(d)));
+    }
+    if (!target) {
+      const byRecord = rows.find(
+        (r) => same(r.linkedRecordDocumentId) || same(r.linkedRecord),
+      );
+      return byRecord ? linkRow(byRecord.id) : null;
+    }
+    if (target.id.startsWith("doc-")) {
+      return linkRow(target.id.slice("doc-".length));
+    }
+
+    const dedupeKey = `${AUTO_LINK_PREFIX}${target.id}`;
+    await prisma.evidenceVaultDocument.upsert({
+      where: { userId_dedupeKey: { userId, dedupeKey } },
+      update: link,
+      create: {
+        userId,
+        documentId: target.documentId,
+        name: target.name,
+        category: target.category,
+        source: target.source,
+        date: target.date,
+        documentUrl: target.documentUrl,
+        linkedRecordName: target.linkedRecordName,
+        linkedDocumentCreationDate: target.linkedDocumentCreationDate,
+        uploadedBy: target.uploadedBy,
+        uploadedDate: target.uploadedDate,
+        dedupeKey,
+        origin: "AUTO",
+        ...link,
+      },
+    });
+    return { id: target.id };
   },
 
   async getDownloadUrl(
@@ -909,8 +1142,16 @@ export const evidenceVaultService = {
     const existing = await prisma.evidenceVaultDocument.findUnique({
       where: { userId_dedupeKey: { userId, dedupeKey } },
     });
+    const suppliedKb = Number(data.fileSizeKb) > 0 ? Math.ceil(Number(data.fileSizeKb)) : null;
+    const fillSize = async (row: NonNullable<typeof existing>) => {
+      if (row.fileSizeKb || !suppliedKb) return row;
+      return prisma.evidenceVaultDocument.update({
+        where: { id: row.id },
+        data: { fileSizeKb: suppliedKb },
+      });
+    };
     if (existing) {
-      return toVaultFromRow(existing, businessName);
+      return toVaultFromRow(await fillSize(existing), businessName);
     }
 
     const existingList = await this.listDocuments(userId, {
@@ -921,10 +1162,28 @@ export const evidenceVaultService = {
         d.linkedRecord === linked.linkedRecord &&
         (d.documentUrl ?? "").trim().toLowerCase() === url.toLowerCase(),
     );
-    if (dup) return dup;
+    if (dup) {
+      if (!suppliedKb || dup.fileSizeKb) return dup;
+      // Keep the size supplied for a file the vault already lists.
+      if (dup.id.startsWith("doc-")) {
+        await prisma.evidenceVaultDocument.updateMany({
+          where: { id: dup.id.slice("doc-".length), userId },
+          data: { fileSizeKb: suppliedKb },
+        });
+      } else {
+        await rememberSuppliedFileSize(userId, dup.documentUrl ?? url, suppliedKb);
+      }
+      return { ...dup, fileSizeKb: suppliedKb };
+    }
 
     const uploadedDate =
       data.uploadedDate != null ? new Date(data.uploadedDate) : new Date();
+
+    let fileSizeKb = suppliedKb;
+    if (fileSizeKb == null) {
+      const bytes = (await generatedFileSize(userId, url)) ?? (await getFileSize(url));
+      if (bytes != null) fileSizeKb = bytesToKb(bytes);
+    }
 
     const row = await prisma.evidenceVaultDocument.create({
       data: {
@@ -936,7 +1195,7 @@ export const evidenceVaultService = {
         category: categoryNorm,
         source: linked.source,
         date: linked.date,
-        fileSizeKb: data.fileSizeKb ?? null,
+        fileSizeKb,
         documentUrl: url,
         evidenceVaultId: null,
         linkedRecord: linked.linkedRecord,

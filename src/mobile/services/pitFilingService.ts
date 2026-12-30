@@ -35,7 +35,7 @@ import { taxComputationService } from "./taxComputationService";
 import { sumPayeCreditForYear } from "./employersService";
 import { copyCarryForwardOnSubmit } from "./filingCarryForwardService";
 import { capitalAllowanceService } from "./capitalAllowanceService";
-import { completionPercentFromStep } from "../../constants/filingWorkspace";
+import { filingCompletionPercent } from "../../constants/filingReadiness";
 import {
   isFilingCompliant,
   reopenPrematurelyClosedFilings,
@@ -698,7 +698,7 @@ export const pitFilingService = {
       id: taxPayable.id,
       status: "submitted",
       submissionDate: recordedAt,
-      completionPercent: completionPercentFromStep(step8.currentStep),
+      completionPercent: filingCompletionPercent(step8),
     };
   },
 

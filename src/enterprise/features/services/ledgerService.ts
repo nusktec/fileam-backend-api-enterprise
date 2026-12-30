@@ -2,11 +2,14 @@ import { prisma } from "../../../config/database";
 import {
   CHART_ACCOUNTS,
   CHART_BY_CODE,
+  EQUITY_ACCOUNTS,
+  RETAINED_EARNINGS_ACCOUNT,
   resolveChartAccountCode,
   type ChartAccount,
 } from "../../../constants/chartOfAccounts";
 import { LEDGER_BOOKS_STATUSES } from "../../../constants/ledger";
 import { normalizeMoneyAmount } from "../../../utils/monetaryAmount";
+import { syncBooksLedger } from "../../../services/booksLedgerSync";
 import {
   decimalToNumber,
   formatHHmm,
@@ -16,200 +19,163 @@ import {
 } from "../utils";
 import { countRecordsWithoutProof } from "../../../utils/missingProof";
 
-type GroupName = "Assets" | "Liabilities" | "Income" | "Expenses";
+type GroupName = "Assets" | "Liabilities" | "Equity" | "Income" | "Expenses";
 
-function groupForAccount(account: ChartAccount): {
-  name: GroupName;
-  normal: "debit" | "credit";
-} {
-  if (account.lineType === "asset" || account.lineType === "contra_asset") {
-    return {
-      name: "Assets",
-      normal: account.normalDebit ? "debit" : "credit",
-    };
-  }
-  if (account.lineType === "liability") {
-    return { name: "Liabilities", normal: "credit" };
-  }
-  if (account.lineType === "income") {
-    return { name: "Income", normal: "credit" };
-  }
-  return { name: "Expenses", normal: "debit" };
+function groupForAccount(account: ChartAccount): GroupName {
+  if (account.lineType === "asset" || account.lineType === "contra_asset") return "Assets";
+  if (account.lineType === "liability") return "Liabilities";
+  if (account.lineType === "income") return "Income";
+  return "Expenses";
+}
+
+const GROUPS: Array<{ name: GroupName; normal: "debit" | "credit" }> = [
+  { name: "Assets", normal: "debit" },
+  { name: "Liabilities", normal: "credit" },
+  { name: "Equity", normal: "credit" },
+  { name: "Income", normal: "credit" },
+  { name: "Expenses", normal: "debit" },
+];
+
+const ACCOUNTS: Array<{ code: string; name: string; group: GroupName; pl: boolean }> = [
+  ...CHART_ACCOUNTS.map((a) => ({
+    code: a.code,
+    name: a.name,
+    group: groupForAccount(a),
+    pl: a.reportClass === "profit_and_loss",
+  })),
+  ...[...EQUITY_ACCOUNTS, RETAINED_EARNINGS_ACCOUNT].map((a) => ({
+    code: a.code,
+    name: a.name,
+    group: "Equity" as GroupName,
+    pl: false,
+  })),
+];
+const ACCOUNT_BY_CODE = new Map(ACCOUNTS.map((a) => [a.code, a]));
+
+function accountCode(raw: string): string | null {
+  const code = resolveChartAccountCode(raw);
+  if (code && CHART_BY_CODE.has(code)) return code;
+  return EQUITY_ACCOUNTS.some((a) => a.code === raw) ? raw : null;
 }
 
 function sourceLabel(referenceType: string | null): string {
   if (!referenceType) return "General ledger";
   const t = referenceType.toLowerCase();
+  if (t.includes("asset") || t.includes("depreciation")) return "Assets";
   if (t.includes("sale") || t.includes("payer")) return "Sales";
   if (t.includes("expense") || t.includes("beneficiary")) return "Expenses";
   if (t.includes("bank") || t.includes("cash")) return "Bank reconciliation";
   if (t.includes("payroll") || t.includes("salary")) return "Payroll";
-  if (t.includes("asset") || t.includes("depreciation")) return "Assets";
   if (t.includes("inventory")) return "Inventory";
   if (t.includes("tax") || t.includes("vat") || t.includes("wht")) return "Tax";
   return "General ledger";
 }
 
-/** Ledger and trial balance count every posted journal, including unfinalized records. */
-function isFinalizedEntry(
-  _referenceType: string,
-  _referenceId: string | null,
-  _finalized: { saleIds: Set<string>; expenseIds: Set<string> },
-): boolean {
-  return true;
+/** A null month covers the whole year. */
+function boundsFor(year: number, month: number | null) {
+  if (month != null) return periodBounds(year, month);
+  return {
+    start: new Date(Date.UTC(year, 0, 1)),
+    end: new Date(Date.UTC(year, 11, 31, 23, 59, 59, 999)),
+    period: String(year),
+    periodStart: `${year}-01-01`,
+    periodEnd: `${year}-12-31`,
+  };
 }
 
-async function finalizedReferenceIds(_clientUserId: string): Promise<{
-  saleIds: Set<string>;
-  expenseIds: Set<string>;
-}> {
-  return { saleIds: new Set(), expenseIds: new Set() };
+function sides(net: number) {
+  const v = normalizeMoneyAmount(net);
+  return { debit: v > 0 ? v : 0, credit: v < 0 ? -v : 0 };
 }
 
 export const featuresLedgerService = {
-  async getLedger(clientUserId: string, year: number, month: number) {
-    const { repairExpenseDebits, repairMissingJournals } = await import("../../services/clientBooksService");
-    await repairMissingJournals(clientUserId).catch(() => undefined);
-    await repairExpenseDebits(clientUserId).catch(() => undefined);
-    const bounds = periodBounds(year, month);
-    const finalized = await finalizedReferenceIds(clientUserId);
+  /**
+   * Same journals and basis as the trial balance: balance sheet accounts carry
+   * their full history, P&L accounts open with year-to-date and earlier years
+   * sit in retained earnings. `opening` and `closing` are debit minus credit.
+   */
+  async getLedger(clientUserId: string, year: number, month: number | null) {
+    await syncBooksLedger(clientUserId);
+    const bounds = boundsFor(year, month);
+    const plFrom = new Date(Date.UTC(year, 0, 1));
 
-    const [openingRows, periodRows, proof] = await Promise.all([
-        prisma.ledgerEntry.findMany({
-          where: {
-            transaction: {
-              userId: clientUserId,
-              status: { in: [...LEDGER_BOOKS_STATUSES] },
-              transactionDate: { lt: bounds.start },
-            },
+    const [rows, proof] = await Promise.all([
+      prisma.ledgerEntry.findMany({
+        where: {
+          transaction: {
+            userId: clientUserId,
+            status: { in: [...LEDGER_BOOKS_STATUSES] },
+            transactionDate: { lte: bounds.end },
           },
-          include: {
-            transaction: {
-              select: {
-                referenceType: true,
-                referenceId: true,
-              },
-            },
-          },
-        }),
-        prisma.ledgerEntry.findMany({
-          where: {
-            transaction: {
-              userId: clientUserId,
-              status: { in: [...LEDGER_BOOKS_STATUSES] },
-              transactionDate: { gte: bounds.start, lte: bounds.end },
-            },
-          },
-          include: {
-            transaction: {
-              select: {
-                referenceType: true,
-                referenceId: true,
-              },
-            },
-          },
-        }),
-        countRecordsWithoutProof(clientUserId, {
-          gte: bounds.start,
-          lte: bounds.end,
-        }),
-      ]);
+        },
+        include: {
+          transaction: { select: { referenceType: true, transactionDate: true } },
+        },
+        orderBy: { transaction: { transactionDate: "asc" } },
+      }),
+      countRecordsWithoutProof(clientUserId, { gte: bounds.start, lte: bounds.end }),
+    ]);
 
-    const openingByCode = new Map<string, number>();
-    for (const row of openingRows) {
-      if (
-        !isFinalizedEntry(
-          row.transaction.referenceType,
-          row.transaction.referenceId,
-          finalized,
-        )
-      ) {
-        continue;
-      }
-      const code = resolveChartAccountCode(row.accountCode);
-      if (!code) continue;
-      const net =
-        (openingByCode.get(code) ?? 0) +
-        decimalToNumber(row.debit) -
-        decimalToNumber(row.credit);
-      openingByCode.set(code, normalizeMoneyAmount(net));
-    }
-
-    const periodByCode = new Map<
+    const totals = new Map<
       string,
-      { debits: number; credits: number; source: string }
+      { opening: number; debits: number; credits: number; source: string | null }
     >();
-    for (const row of periodRows) {
-      if (
-        !isFinalizedEntry(
-          row.transaction.referenceType,
-          row.transaction.referenceId,
-          finalized,
-        )
-      ) {
-        continue;
-      }
-      const code = resolveChartAccountCode(row.accountCode);
+    let netProfit = 0;
+    for (const row of rows) {
+      let code = accountCode(row.accountCode);
       if (!code) continue;
-      const cur = periodByCode.get(code) ?? {
-        debits: 0,
-        credits: 0,
-        source: sourceLabel(row.transaction.referenceType),
-      };
-      cur.debits = normalizeMoneyAmount(
-        cur.debits + decimalToNumber(row.debit),
-      );
-      cur.credits = normalizeMoneyAmount(
-        cur.credits + decimalToNumber(row.credit),
-      );
-      periodByCode.set(code, cur);
+      const debit = decimalToNumber(row.debit);
+      const credit = decimalToNumber(row.credit);
+      const date = row.transaction.transactionDate;
+      if (ACCOUNT_BY_CODE.get(code)!.pl) {
+        if (date < plFrom) code = RETAINED_EARNINGS_ACCOUNT.code;
+        else netProfit += credit - debit;
+      }
+      const cur = totals.get(code) ?? { opening: 0, debits: 0, credits: 0, source: null };
+      if (date < bounds.start) {
+        cur.opening += debit - credit;
+      } else {
+        cur.debits += debit;
+        cur.credits += credit;
+        cur.source ??= sourceLabel(row.transaction.referenceType);
+      }
+      totals.set(code, cur);
     }
 
-    const groupOrder: GroupName[] = [
-      "Assets",
-      "Liabilities",
-      "Income",
-      "Expenses",
-    ];
-    const groups = groupOrder.map((name) => {
-      const sample = CHART_ACCOUNTS.find((a) => groupForAccount(a).name === name)!;
-      const normal = groupForAccount(sample).normal;
-      const accounts = CHART_ACCOUNTS.filter(
-        (a) => groupForAccount(a).name === name,
-      )
-        .map((account) => {
-          const opening = normalizeMoneyAmount(openingByCode.get(account.code) ?? 0);
-          const period = periodByCode.get(account.code);
-          const debits = period?.debits ?? 0;
-          const credits = period?.credits ?? 0;
-          if (opening === 0 && debits === 0 && credits === 0) return null;
-          return {
+    const groups = GROUPS.map(({ name, normal }) => ({
+      name,
+      normal,
+      accounts: ACCOUNTS.filter((a) => a.group === name).flatMap((account) => {
+        const t = totals.get(account.code);
+        if (!t) return [];
+        const opening = normalizeMoneyAmount(t.opening);
+        const debits = normalizeMoneyAmount(t.debits);
+        const credits = normalizeMoneyAmount(t.credits);
+        if (opening === 0 && debits === 0 && credits === 0) return [];
+        const closing = normalizeMoneyAmount(opening + debits - credits);
+        const close = sides(closing);
+        return [
+          {
             code: account.code,
             name: account.name,
-            source: period?.source ?? "General ledger",
+            source: t.source ?? "General ledger",
             opening,
             debits,
             credits,
-          };
-        })
-        .filter((a): a is NonNullable<typeof a> => a != null);
-
-      return { name, normal, accounts };
-    });
+            closing,
+            closingDebit: close.debit,
+            closingCredit: close.credit,
+          },
+        ];
+      }),
+    })).filter((g) => g.name !== "Equity" || g.accounts.length > 0);
 
     const evidenceGaps = proof.recordsWithoutProof;
     const checkedAt = new Date();
+    const key = { clientUserId, year, month: month ?? 0 };
     await prisma.enterpriseLedgerIntegrityCheck.upsert({
-      where: {
-        clientUserId_year_month: { clientUserId, year, month },
-      },
-      create: {
-        clientUserId,
-        year,
-        month,
-        checkedAt,
-        evidenceGaps,
-      },
+      where: { clientUserId_year_month: key },
+      create: { ...key, checkedAt, evidenceGaps },
       update: { checkedAt, evidenceGaps },
     });
 
@@ -217,6 +183,9 @@ export const featuresLedgerService = {
       period: bounds.period,
       periodStart: bounds.periodStart,
       periodEnd: bounds.periodEnd,
+      basis: "year_to_date",
+      profitAndLossFrom: formatYmd(plFrom),
+      netProfit: normalizeMoneyAmount(netProfit),
       integrityCheckedAt: formatHHmm(checkedAt),
       evidenceGaps,
       groups,
@@ -230,23 +199,15 @@ export const featuresLedgerService = {
   async getAccountList(
     clientUserId: string,
     year: number,
-    month: number,
+    month: number | null,
     opts: { q?: string; group?: string; page?: number; limit?: number },
   ) {
-    const ledger = await this.getLedger(clientUserId, year, month);
+    const { groups, ...meta } = await this.getLedger(clientUserId, year, month);
     const groupKey = (name: GroupName) =>
       name === "Income" ? "revenue" : name.toLowerCase();
 
-    const all = ledger.groups.flatMap((g) =>
-      g.accounts.map((a) => ({
-        code: a.code,
-        name: a.name,
-        group: groupKey(g.name),
-        source: a.source,
-        opening: a.opening,
-        debits: a.debits,
-        credits: a.credits,
-      })),
+    const all = groups.flatMap((g) =>
+      g.accounts.map((a) => ({ ...a, group: groupKey(g.name) })),
     );
 
     const q = (opts.q ?? "").trim().toLowerCase();
@@ -258,30 +219,25 @@ export const featuresLedgerService = {
           a.code.toLowerCase().includes(q)),
     );
 
-    const totals = {
-      debits: normalizeMoneyAmount(
-        filtered.reduce((s, a) => s + a.debits, 0),
-      ),
-      credits: normalizeMoneyAmount(
-        filtered.reduce((s, a) => s + a.credits, 0),
-      ),
-    };
+    const sum = (k: "debits" | "credits" | "closingDebit" | "closingCredit") =>
+      normalizeMoneyAmount(filtered.reduce((s, a) => s + a[k], 0));
 
     const page = parsePositiveInt(opts.page, 1);
     const limit = Math.min(parsePositiveInt(opts.limit, 50), 100);
     const start = (page - 1) * limit;
 
     return {
-      period: ledger.period,
-      periodStart: ledger.periodStart,
-      periodEnd: ledger.periodEnd,
-      integrityCheckedAt: ledger.integrityCheckedAt,
-      evidenceGaps: ledger.evidenceGaps,
+      ...meta,
       accounts: filtered.slice(start, start + limit),
       total: filtered.length,
       page,
       totalPages: Math.max(1, Math.ceil(filtered.length / limit)),
-      totals,
+      totals: {
+        debits: sum("debits"),
+        credits: sum("credits"),
+        closingDebit: sum("closingDebit"),
+        closingCredit: sum("closingCredit"),
+      },
     };
   },
 
@@ -289,19 +245,17 @@ export const featuresLedgerService = {
     clientUserId: string,
     code: string,
     year: number,
-    month: number,
+    month: number | null,
     pageRaw?: unknown,
     limitRaw?: unknown,
   ) {
-    const account = CHART_BY_CODE.get(code) ?? CHART_ACCOUNTS.find((a) => a.code === code);
-    if (!account) {
-      return null;
-    }
+    const account = ACCOUNT_BY_CODE.get(code);
+    if (!account) return null;
+    await syncBooksLedger(clientUserId);
 
-    const bounds = periodBounds(year, month);
+    const bounds = boundsFor(year, month);
     const page = parsePositiveInt(pageRaw, 1);
     const limit = parsePositiveInt(limitRaw, 50);
-    const finalized = await finalizedReferenceIds(clientUserId);
 
     const rows = await prisma.ledgerEntry.findMany({
       where: {
@@ -325,19 +279,9 @@ export const featuresLedgerService = {
       orderBy: { transaction: { transactionDate: "asc" } },
     });
 
-    const filtered = rows.filter(
-      (r) =>
-        resolveChartAccountCode(r.accountCode) === code &&
-        isFinalizedEntry(
-          r.transaction.referenceType,
-          r.transaction.referenceId,
-          finalized,
-        ),
-    );
-
+    const filtered = rows.filter((r) => accountCode(r.accountCode) === code);
     const total = filtered.length;
-    const slice = filtered.slice((page - 1) * limit, page * limit);
-    const entries = slice.map((r) => ({
+    const entries = filtered.slice((page - 1) * limit, page * limit).map((r) => ({
       id: r.id,
       date: formatYmd(r.transaction.transactionDate),
       description: r.transaction.description,

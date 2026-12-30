@@ -48,6 +48,15 @@ import {
   inventorySaleUndoService,
   type InventorySaleDetail,
 } from "./inventorySaleUndoService";
+import {
+  carryingUnitCost,
+  isInboundMovement,
+  itemUnitCost,
+  setItemAcquisitionCost,
+  takePendingAcquisitionCost,
+  unitCostsByItem,
+  type CostMovement,
+} from "./inventoryCosting";
 
 const EXPENSE_COUNTER_ID = "expense_number";
 
@@ -79,12 +88,7 @@ function cogsPeriodBounds(period: InventoryCogsPeriod): {
 
 function computeItemCogs(
   purchaseCost: number,
-  movements: Array<{
-    type: string;
-    quantityDelta: { toNumber?: () => number } | number;
-    acquisitionCost?: { toNumber?: () => number } | number | null;
-    createdAt: Date;
-  }>,
+  movements: CostMovement[],
   period: InventoryCogsPeriod,
 ): InventoryCogs {
   const { startYmd, endYmd } = cogsPeriodBounds(period);
@@ -98,6 +102,8 @@ function computeItemCogs(
   let purchases = 0;
   let directAcquisitionCosts = 0;
   let openingCaptured = startYmd == null;
+  let pendingAcq = 0;
+  let lastUnit = purchaseCost;
 
   const unitCost = () => (qtyOnHand > 0 ? carryingCost / qtyOnHand : 0);
 
@@ -112,22 +118,30 @@ function computeItemCogs(
     const inPeriod = startYmd == null || (ymd >= startYmd && ymd <= endYmd);
     const qty = Math.abs(d(movement.quantityDelta as never));
     const acq = d((movement.acquisitionCost ?? 0) as never);
-    const inbound =
-      movement.type === INVENTORY_MOVEMENT_TYPES.OPENING ||
-      movement.type === INVENTORY_MOVEMENT_TYPES.RESTOCK ||
-      movement.type === INVENTORY_MOVEMENT_TYPES.ADJUSTMENT_IN;
+    const inbound = isInboundMovement(movement.type);
 
-    if (inbound) {
-      if (inPeriod) {
-        purchases = roundCogs(purchases + qty * purchaseCost);
-        directAcquisitionCosts = roundCogs(directAcquisitionCosts + acq);
-      }
+    if (inbound && movement.inventorySaleId) {
+      // Stock returned by a reversed sale offsets cost of goods sold.
+      const unit = qtyOnHand > 0 ? unitCost() : lastUnit;
+      qtyOnHand = roundCogs(qtyOnHand + qty);
+      carryingCost = roundCogs(carryingCost + qty * unit);
+    } else if (inbound) {
       if (qty > 0) {
+        const extra = acq + pendingAcq;
+        pendingAcq = 0;
+        if (inPeriod) {
+          purchases = roundCogs(purchases + qty * purchaseCost);
+          directAcquisitionCosts = roundCogs(directAcquisitionCosts + extra);
+        }
         qtyOnHand = roundCogs(qtyOnHand + qty);
-        carryingCost = roundCogs(carryingCost + qty * purchaseCost + acq);
+        carryingCost = roundCogs(carryingCost + qty * purchaseCost + extra);
+        lastUnit = unitCost();
+      } else {
+        pendingAcq += acq;
       }
     } else if (qty > 0) {
       const take = Math.min(qtyOnHand, qty);
+      if (qtyOnHand > 0) lastUnit = unitCost();
       const costOut = roundCogs(take * unitCost());
       qtyOnHand = roundCogs(qtyOnHand - take);
       carryingCost = roundCogs(Math.max(0, carryingCost - costOut));
@@ -542,9 +556,10 @@ export const inventoryService = {
 
     const movingLowCandidates: typeof slowMoving = [];
 
+    const unitCosts = await unitCostsByItem(userId, items);
     for (const it of items) {
       const qty = d(it.quantity);
-      const cost = d(it.purchaseCost);
+      const cost = unitCosts.get(it.id) ?? d(it.purchaseCost);
       const price = d(it.sellingPrice);
       const alert = d(it.lowStockAlertLevel);
 
@@ -880,6 +895,7 @@ export const inventoryService = {
       },
     });
     const lastByItem = new Map(lastMove.map((m) => [m.inventoryItemId, m]));
+    const unitCosts = await unitCostsByItem(userId, list);
 
     return {
       items: list.map((it) => {
@@ -891,11 +907,16 @@ export const inventoryService = {
           name: it.name,
           category: it.category,
           purchaseCost: d(it.purchaseCost),
+          directAcquisitionCost: d(it.directAcquisitionCost),
+          unitCost: unitCosts.get(it.id) ?? d(it.purchaseCost),
           sellingPrice: d(it.sellingPrice),
           quantity: qty,
           lowStockAlertLevel: alert,
           isLowStock: qty <= alert,
-          stockValue: computeInventoryLineValue(qty, d(it.purchaseCost)),
+          stockValue: computeInventoryLineValue(
+            qty,
+            unitCosts.get(it.id) ?? d(it.purchaseCost),
+          ),
           lastMovementAt: lm ? lm.createdAt.toISOString() : null,
           lastMovementType: lm?.type ?? null,
         };
@@ -915,9 +936,6 @@ export const inventoryService = {
     const qty = d(it.quantity);
     const cost = d(it.purchaseCost);
     const price = d(it.sellingPrice);
-    const revenueIfAllSold = qty * price;
-    const costIfAllSold = qty * cost;
-    const profitIfAllSold = revenueIfAllSold - costIfAllSold;
 
     const recentMovements = await prisma.inventoryMovement.findMany({
       where: { inventoryItemId: itemId, userId },
@@ -929,12 +947,19 @@ export const inventoryService = {
       orderBy: { createdAt: "asc" },
     });
     const cogs = computeItemCogs(cost, allMovements, period);
+    const unitCost =
+      d(it.directAcquisitionCost) > 0 ? carryingUnitCost(cost, allMovements) : cost;
+    const revenueIfAllSold = qty * price;
+    const costIfAllSold = roundCogs(qty * unitCost);
+    const profitIfAllSold = roundCogs(revenueIfAllSold - costIfAllSold);
 
     return {
       id: it.id,
       name: it.name,
       category: it.category,
       purchaseCost: cost,
+      directAcquisitionCost: d(it.directAcquisitionCost),
+      unitCost,
       sellingPrice: price,
       quantity: qty,
       lowStockAlertLevel: d(it.lowStockAlertLevel),
@@ -958,6 +983,7 @@ export const inventoryService = {
         type: m.type,
         quantityDelta: d(m.quantityDelta),
         quantityAfter: d(m.quantityAfter),
+        directAcquisitionCost: d(m.acquisitionCost),
         note: m.note,
         createdAt: m.createdAt.toISOString(),
         inventorySaleId: m.inventorySaleId,
@@ -1012,6 +1038,7 @@ export const inventoryService = {
         type: m.type,
         quantityDelta: d(m.quantityDelta),
         quantityAfter: d(m.quantityAfter),
+        directAcquisitionCost: d(m.acquisitionCost),
         note: m.note,
         createdAt: m.createdAt.toISOString(),
         inventorySaleId: m.inventorySaleId,
@@ -1025,20 +1052,25 @@ export const inventoryService = {
   async restock(
     userId: string,
     itemId: string,
-    data: { quantity: number; note?: string },
+    data: { quantity: number; note?: string; acquisitionCost?: number },
   ) {
     const qty = data.quantity;
     if (qty <= 0) throw new Error("quantity must be positive");
+    const acq = normalizeMoneyAmount(data.acquisitionCost ?? 0);
 
-    const { movementId, unitCost } = await prisma.$transaction(async (tx) => {
+    const { movementId, stockIn } = await prisma.$transaction(async (tx) => {
       const item = await tx.inventoryItem.findFirst({
         where: { id: itemId, userId, ...activeInventoryWhere },
       });
       if (!item) throw new Error("Inventory item not found");
       const newQty = d(item.quantity) + qty;
+      const receiptAcq = acq + (await takePendingAcquisitionCost(tx, itemId));
       await tx.inventoryItem.update({
         where: { id: itemId },
-        data: { quantity: dec(newQty) },
+        data: {
+          quantity: dec(newQty),
+          directAcquisitionCost: { increment: dec(acq) },
+        },
       });
       const movement = await tx.inventoryMovement.create({
         data: {
@@ -1048,15 +1080,19 @@ export const inventoryService = {
           quantityDelta: dec(qty),
           quantityAfter: dec(newQty),
           note: data.note?.trim() || null,
+          acquisitionCost: dec(receiptAcq),
         },
       });
-      return { movementId: movement.id, unitCost: d(item.purchaseCost) };
+      return {
+        movementId: movement.id,
+        stockIn: d(item.purchaseCost) * qty + receiptAcq,
+      };
     });
 
     await ledgerPostingService.postInventoryStockIn(
       userId,
       movementId,
-      unitCost * qty,
+      stockIn,
       new Date(),
       false,
     );
@@ -1101,9 +1137,20 @@ export const inventoryService = {
         const delta = data.direction === "in" ? qty : -qty;
         const newQty = current + delta;
         if (newQty < 0) throw new Error("Insufficient stock for adjustment out");
+        const inbound = data.direction === "in";
+        const acq = inbound ? normalizeMoneyAmount(data.acquisitionCost ?? 0) : 0;
+        const receiptAcq = inbound
+          ? acq + (await takePendingAcquisitionCost(tx, itemId))
+          : 0;
+        const costTotal = inbound
+          ? item.purchaseCost.mul(qty)
+          : dec(await itemUnitCost(tx, item)).mul(qty);
         await tx.inventoryItem.update({
           where: { id: itemId },
-          data: { quantity: dec(newQty) },
+          data: {
+            quantity: dec(newQty),
+            directAcquisitionCost: { increment: dec(acq) },
+          },
         });
         const movement = await tx.inventoryMovement.create({
           data: {
@@ -1116,13 +1163,10 @@ export const inventoryService = {
             quantityDelta: dec(delta),
             quantityAfter: dec(newQty),
             note: data.note?.trim() || null,
-            acquisitionCost: dec(
-              data.direction === "in" ? data.acquisitionCost ?? 0 : 0,
-            ),
+            acquisitionCost: dec(receiptAcq),
           },
         });
 
-        const costTotal = item.purchaseCost.mul(qty);
         const dateStr =
           data.saleDate?.trim() || new Date().toISOString().split("T")[0];
         const bookDate = new Date(`${dateStr}T12:00:00.000Z`);
@@ -1180,10 +1224,7 @@ export const inventoryService = {
           linkedSale,
           linkedExpense,
           movementId: movement.id,
-          stockAmount: normalizeMoneyAmount(
-            d(costTotal) +
-              (data.direction === "in" ? data.acquisitionCost ?? 0 : 0),
-          ),
+          stockAmount: normalizeMoneyAmount(d(costTotal) + receiptAcq),
           bookDate,
           direction: data.direction,
         };
@@ -1240,6 +1281,7 @@ export const inventoryService = {
     if (opening < 0) throw new Error("openingQuantity must be non-negative");
 
     await assertUniqueInventoryName(userId, data.name);
+    const acq = normalizeMoneyAmount(data.acquisitionCost ?? 0);
 
     const item = await prisma.$transaction(async (tx) => {
       const row = await tx.inventoryItem.create({
@@ -1248,6 +1290,7 @@ export const inventoryService = {
           name: data.name.trim(),
           category: data.category.trim(),
           purchaseCost: dec(data.purchaseCost),
+          directAcquisitionCost: dec(acq),
           sellingPrice: dec(data.sellingPrice),
           quantity: dec(opening),
           lowStockAlertLevel: dec(data.lowStockAlertLevel),
@@ -1263,15 +1306,15 @@ export const inventoryService = {
           quantityDelta: dec(opening),
           quantityAfter: dec(opening),
           note: "Opening stock",
-          acquisitionCost: dec(data.acquisitionCost ?? 0),
+          acquisitionCost: dec(acq),
         },
       });
       return row;
     });
 
-    const openingValue = normalizeMoneyAmount(
-      data.purchaseCost * opening + (data.acquisitionCost ?? 0),
-    );
+    // Without opening stock the cost is carried into the first receipt.
+    const openingValue =
+      opening > 0 ? normalizeMoneyAmount(data.purchaseCost * opening + acq) : 0;
     await ledgerPostingService.postInventoryOpening(
       userId,
       item.id,
@@ -1293,6 +1336,7 @@ export const inventoryService = {
       lowStockAlertLevel: number;
       supplierName: string | null;
       supplierId: string | null;
+      acquisitionCost: number;
     }>,
   ) {
     const existing = await prisma.inventoryItem.findFirst({
@@ -1318,6 +1362,10 @@ export const inventoryService = {
     }
     if (data.supplierId !== undefined) {
       updateData.supplierId = data.supplierId?.trim() || null;
+    }
+
+    if (data.acquisitionCost != null) {
+      await setItemAcquisitionCost(userId, existing, data.acquisitionCost);
     }
 
     if (Object.keys(updateData).length === 0) {
@@ -1392,7 +1440,7 @@ export const inventoryService = {
   ) {
     if (!data.lines?.length) throw new Error("lines required");
 
-    const { invSaleId, linkedSale, postSaleLedger, cogsAmount } = await prisma.$transaction(async (tx) => {
+    const { invSaleId, linkedSale, postSaleLedger, cogsAmount, bookDate } = await prisma.$transaction(async (tx) => {
       let totalAmount = new Decimal(0);
       const lineRows: Array<{
         inventoryItemId: string;
@@ -1413,7 +1461,7 @@ export const inventoryService = {
         const current = d(item.quantity);
         if (current < qty) throw new Error(`Insufficient stock for ${item.name}`);
         const unitPrice = item.sellingPrice;
-        const unitCost = item.purchaseCost;
+        const unitCost = dec(await itemUnitCost(tx, item));
         const lineTotal = unitPrice.mul(qty);
         totalAmount = totalAmount.add(lineTotal);
         descParts.push(`${item.name} × ${qty}`);
@@ -1473,10 +1521,10 @@ export const inventoryService = {
 
       let linkedSale: Awaited<ReturnType<typeof createLinkedSaleInTx>> | null =
         null;
+      const dateStr =
+        data.saleDate?.trim() || soldAt.toISOString().split("T")[0];
+      const saleDate = new Date(`${dateStr}T12:00:00.000Z`);
       {
-        const dateStr =
-          data.saleDate?.trim() || soldAt.toISOString().split("T")[0];
-        const saleDate = new Date(`${dateStr}T12:00:00.000Z`);
         const rawInvSaleCat = data.saleCategory?.trim();
         const invSaleCat =
           rawInvSaleCat && rawInvSaleCat.length > 0
@@ -1518,6 +1566,7 @@ export const inventoryService = {
         linkedSale,
         postSaleLedger: data.createSalesInvoice === true,
         cogsAmount,
+        bookDate: saleDate,
       };
     });
 
@@ -1528,7 +1577,7 @@ export const inventoryService = {
       userId,
       invSaleId,
       cogsAmount,
-      new Date(),
+      bookDate,
     );
 
     const sale = await prisma.inventorySale.findFirst({
@@ -1544,6 +1593,7 @@ export const inventoryService = {
       id: string;
       soldAt: string;
       totalAmount: number;
+      costOfGoodsSold: number;
       customerName: string | null;
       customerId: string | null;
       lines: Array<{
@@ -1566,6 +1616,7 @@ export const inventoryService = {
       id: sale.id,
       soldAt: sale.soldAt.toISOString(),
       totalAmount: d(sale.totalAmount),
+      costOfGoodsSold: cogsAmount,
       customerName: sale.customerName,
       customerId: sale.customerId,
       lines: sale.lines.map((l) => ({

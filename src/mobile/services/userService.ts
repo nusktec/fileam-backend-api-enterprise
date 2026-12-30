@@ -303,7 +303,7 @@ export const userService = {
     const taxProfile = await buildTaxEligibilityProfileForUser(userId);
     return {
       businessName: b?.name ?? user.organizationName ?? "",
-      tin: b?.tin ?? user.organizationName ?? "",
+      tin: b?.tin ?? "",
       rcNumber: b?.rcNumber ?? null,
       businessType: b?.businessType ?? "Business",
       sector: b?.sector ?? null,
@@ -336,13 +336,13 @@ export const userService = {
     userId: string,
     data: {
       businessName?: string;
-      tin?: string;
-      rcNumber?: string;
-      businessType?: string;
+      tin?: string | null;
+      rcNumber?: string | null;
+      businessType?: string | null;
       sector?: string | null;
-      stateOfResidence?: string;
-      bankAccount?: string;
-      address?: string;
+      stateOfResidence?: string | null;
+      bankAccount?: string | null;
+      address?: string | null;
       logo?: string | null;
       totalFixedAssets?: number | null;
       annualGrossTurnover?: number | null;

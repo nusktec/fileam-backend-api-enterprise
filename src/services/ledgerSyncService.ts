@@ -456,6 +456,30 @@ export async function reverseSaleLedgerOnDelete(
   );
 }
 
+/** Reverse the cost of goods sold posted for an inventory sale. */
+export async function reverseInventoryCogsOnUndo(
+  userId: string,
+  inventorySaleId: string,
+  db: DbClient = prisma,
+): Promise<void> {
+  const existing = await db.ledgerTransaction.findFirst({
+    where: {
+      userId,
+      referenceType: LEDGER_REFERENCE_TYPES.INVENTORY_COGS,
+      referenceId: inventorySaleId,
+      status: LEDGER_STATUS.POSTED,
+    },
+  });
+  if (!existing) return;
+  await ledgerService.reverse(
+    userId,
+    existing.id,
+    `Undo cost of goods sold ${inventorySaleId}`,
+    existing.transactionDate,
+    db,
+  );
+}
+
 /** Reverse loan principal and interest ledger postings for a repayment undo. */
 export async function reverseLoanRepaymentLedgerOnUndo(
   userId: string,
@@ -564,6 +588,12 @@ export async function reverseAssetPurchaseLedgerOnUndo(
     assetId,
     `Undo asset depreciation ${assetId}`,
     purchaseDate,
+    db,
+  );
+  await removeByReferencePrefix(
+    userId,
+    LEDGER_REFERENCE_TYPES.DEPRECIATION,
+    `${assetId}:dep:`,
     db,
   );
   const records = await db.unitAttributionProductionRecord.findMany({

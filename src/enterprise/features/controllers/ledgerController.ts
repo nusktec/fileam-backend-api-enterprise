@@ -10,8 +10,24 @@ import {
 } from "../../utils/controllerHelpers";
 import { featuresLedgerService } from "../services/ledgerService";
 
-function parseYearMonth(req: IRequest): { year: number; month: number } | null {
+const PERIOD_ERROR = "year is required; month must be 1–12 when given";
+
+function wantsYear(req: IRequest): boolean {
+  const month = req.query.month;
+  return (
+    String(req.query.period ?? "").toLowerCase() === "year" ||
+    ((month == null || String(month).trim() === "") && req.query.year != null)
+  );
+}
+
+/** Same period rules as the trial balance: year alone means the whole year. */
+function parseYearMonth(req: IRequest): { year: number; month: number | null } | null {
   const year = Number(req.query.year);
+  if (wantsYear(req)) {
+    return Number.isInteger(year) && year >= 2000 && year <= 2100
+      ? { year, month: null }
+      : null;
+  }
   const month = Number(req.query.month);
   if (!Number.isInteger(year) || year < 2000 || year > 2100) return null;
   if (!Number.isInteger(month) || month < 1 || month > 12) return null;
@@ -22,7 +38,7 @@ export async function getLedger(req: IRequest, res: Response): Promise<void> {
   const clientUserId = req.linkedUserId!;
   const period = parseYearMonth(req);
   if (!period) {
-    sendBadRequest(res, "year and month are required (month 1–12)");
+    sendBadRequest(res, PERIOD_ERROR);
     return;
   }
   try {
@@ -43,23 +59,20 @@ export async function getLedger(req: IRequest, res: Response): Promise<void> {
 
 export async function getLedgerPdf(req: IRequest, res: Response): Promise<void> {
   const clientUserId = req.linkedUserId!;
-  const year = Number(req.query.year);
-  const month = Number(req.query.month);
-  if (!Number.isFinite(year) || !Number.isFinite(month) || month < 1 || month > 12) {
-    sendBadRequest(res, "year and month are required (month 1–12)");
+  const parsed = parseYearMonth(req);
+  if (!parsed) {
+    sendBadRequest(res, PERIOD_ERROR);
     return;
   }
+  const { year, month } = parsed;
   try {
     const { parseLedgerPeriodQuery } = await import("../../../utils/ledgerPeriodQuery");
     const { ledgerReportService } = await import(
       "../../../mobile/services/ledgerReportService"
     );
-    const period = parseLedgerPeriodQuery({ period: "month", year, month });
-    const { repairMissingJournals, repairExpenseDebits } = await import(
-      "../../services/clientBooksService"
+    const period = parseLedgerPeriodQuery(
+      month == null ? { period: "year", year } : { period: "month", year, month },
     );
-    await repairMissingJournals(clientUserId).catch(() => undefined);
-    await repairExpenseDebits(clientUserId).catch(() => undefined);
     const data = await ledgerReportService.getGeneralLedger(clientUserId, period);
     const { generateLedgerReportPdf } = await import(
       "../../../mobile/services/ledgerPdfService"
@@ -81,7 +94,7 @@ export async function getLedgerPdf(req: IRequest, res: Response): Promise<void> 
     res.setHeader("Content-Type", "application/pdf");
     res.setHeader(
       "Content-Disposition",
-      `attachment; filename="ledger-${year}-${String(month).padStart(2, "0")}.pdf"`,
+      `attachment; filename="ledger-${month == null ? year : `${year}-${String(month).padStart(2, "0")}`}.pdf"`,
     );
     res.status(200).send(buffer);
   } catch (error) {
@@ -93,12 +106,12 @@ export async function getLedgerPdf(req: IRequest, res: Response): Promise<void> 
   }
 }
 
-const LEDGER_GROUPS = ["assets", "liabilities", "revenue", "expenses"] as const;
+const LEDGER_GROUPS = ["assets", "liabilities", "equity", "revenue", "expenses"] as const;
 
 /**
  * GET /enterprise/clients/:clientId/financials/ledger — flat account list with
  * q / group filters, pagination, and totals across the filtered set.
- * year and month default to the current month.
+ * year alone covers the whole year; with neither, the current month.
  */
 export async function getClientLedgerAccounts(
   req: IRequest,
@@ -109,18 +122,18 @@ export async function getClientLedgerAccounts(
   const yearRaw = req.query.year ?? now.getUTCFullYear();
   const monthRaw = req.query.month ?? now.getUTCMonth() + 1;
   const year = Number(yearRaw);
-  const month = Number(monthRaw);
+  const month = wantsYear(req) ? null : Number(monthRaw);
   if (!Number.isInteger(year) || year < 2000 || year > 2100) {
     sendBadRequest(res, "year must be a valid YYYY integer");
     return;
   }
-  if (!Number.isInteger(month) || month < 1 || month > 12) {
+  if (month != null && (!Number.isInteger(month) || month < 1 || month > 12)) {
     sendBadRequest(res, "month must be 1–12");
     return;
   }
   const group = req.query.group ? String(req.query.group).trim().toLowerCase() : undefined;
   if (group && !(LEDGER_GROUPS as readonly string[]).includes(group)) {
-    sendBadRequest(res, "group must be assets, liabilities, revenue or expenses");
+    sendBadRequest(res, "group must be assets, liabilities, equity, revenue or expenses");
     return;
   }
   try {
@@ -152,7 +165,7 @@ export async function getLedgerAccountEntries(
     return;
   }
   if (!period) {
-    sendBadRequest(res, "year and month are required (month 1–12)");
+    sendBadRequest(res, PERIOD_ERROR);
     return;
   }
   try {

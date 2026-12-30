@@ -84,6 +84,28 @@ export async function flagRecordForConsultantReview(input: {
   if (current === CONSULTANT_REVIEW_STATUS.PENDING) {
     if (input.note !== undefined) {
       await updateReviewRow(input.kind, record.id, { reviewNote: input.note });
+      if (input.note) {
+        const ref = `${input.kind}-${record.id}`;
+        const { clientDisplayName } = await import(
+          "../../enterprise/features/services/notificationService"
+        );
+        await prisma.enterpriseNotification
+          .updateMany({
+            where: {
+              type: "transaction_flagged",
+              clientId: input.userId,
+              read: false,
+              OR: [
+                { dedupeKey: { startsWith: `transaction_flagged:${ref}:` } },
+                { actionUrl: { endsWith: `/transactions/${ref}` } },
+              ],
+            },
+            data: {
+              body: `${await clientDisplayName(input.userId)} flagged ${input.kind === "sale" ? "a sale" : "an expense"} for review: ${input.note}`,
+            },
+          })
+          .catch(() => undefined);
+      }
     }
     return { message: successMessage };
   }
@@ -102,7 +124,7 @@ export async function flagRecordForConsultantReview(input: {
   await notifyClientConsultants(input.userId, (clientName) => ({
     type: "transaction_flagged",
     title: "Transaction flagged for review",
-    body: `${clientName} flagged an ${label} for review${input.note ? `: ${input.note}` : ""}`,
+    body: `${clientName} flagged ${label === "sale" ? "a" : "an"} ${label} for review${input.note ? `: ${input.note}` : "."}`,
     actionUrl: `/clients/${input.userId}/transactions/${txId}`,
   }));
 

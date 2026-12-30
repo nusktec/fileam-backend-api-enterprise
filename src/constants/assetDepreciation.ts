@@ -5,9 +5,6 @@ import {
 } from "./assets";
 import { normalizeMoneyAmount } from "../utils/monetaryAmount";
 
-const MS_PER_DAY = 24 * 60 * 60 * 1000;
-const DAYS_PER_YEAR = 365.25;
-
 export type AssetDepreciationInput = {
   purchaseCost: number;
   purchaseDate: Date;
@@ -48,10 +45,6 @@ function emptyResult(
   };
 }
 
-function yearsBetween(from: Date, to: Date): number {
-  return Math.max(0, (to.getTime() - from.getTime()) / (MS_PER_DAY * DAYS_PER_YEAR));
-}
-
 /** Calendar months from start month through asOf month (inclusive). */
 function calendarMonthsInclusive(from: Date, to: Date): number {
   if (to.getTime() < from.getTime()) return 0;
@@ -88,7 +81,9 @@ function computeStraightLine(
     calendarMonthsInclusive(depreciationStartMonth(purchaseDate), asOf),
   );
   const accumulatedDepreciation = normalizeMoneyAmount(
-    Math.min(depreciable, Math.max(0, monthlyDepreciation * monthsElapsed)),
+    monthsElapsed >= totalMonths
+      ? depreciable
+      : Math.min(depreciable, Math.max(0, monthlyDepreciation * monthsElapsed)),
   );
   const bookValue = normalizeMoneyAmount(
     Math.max(residual, cost - accumulatedDepreciation),
@@ -106,6 +101,11 @@ function computeStraightLine(
   };
 }
 
+/**
+ * Reducing balance over whole calendar months, starting the month after purchase.
+ * With a useful life and a residual, the rate is 1 - (residual / cost)^(1 / life).
+ * The final year of the life always closes exactly at the residual value.
+ */
 function computeReducingBalance(
   cost: number,
   residual: number,
@@ -114,17 +114,15 @@ function computeReducingBalance(
   purchaseDate: Date,
   asOf: Date,
 ): AssetDepreciationResult {
+  const life = usefulLife != null && usefulLife > 0 ? usefulLife : null;
   let rate = ratePercent / PERCENT;
-  if (
-    usefulLife != null &&
-    usefulLife > 0 &&
-    cost > 0 &&
-    residual > 0 &&
-    residual < cost
-  ) {
-    rate = 1 - Math.pow(residual / cost, 1 / usefulLife);
-  } else if (usefulLife != null && usefulLife > 0 && cost > residual) {
-    rate = 1 - Math.pow(Math.max(residual, 1) / cost, 1 / usefulLife);
+  if (life != null && cost > residual) {
+    if (residual > 0) {
+      rate = 1 - Math.pow(residual / cost, 1 / life);
+    } else if (rate <= 0) {
+      // The formula is undefined at a zero residual: use double declining.
+      rate = Math.min(1, 2 / life);
+    }
   }
   const ratePercentUsed = rate * PERCENT;
   if (rate <= 0 || cost <= residual) {
@@ -134,65 +132,60 @@ function computeReducingBalance(
       depreciationPercentage: ratePercentUsed,
     };
   }
-  const depStart = depreciationStartMonth(purchaseDate);
-  if (asOf.getTime() < depStart.getTime()) {
-    const annualFromCost = normalizeMoneyAmount(
-      Math.min(cost - residual, cost * rate),
-    );
-    return {
-      annualDepreciation: annualFromCost,
-      monthlyDepreciation: normalizeMoneyAmount(annualFromCost / 12),
-      accumulatedDepreciation: 0,
-      bookValue: cost,
-      remainingUsefulLife: usefulLife,
-      depreciationPercentage: ratePercentUsed,
-      depreciationPerUnit: null,
-      method: "REDUCING_BALANCE",
-    };
-  }
 
-  const yearsElapsed = yearsBetween(depStart, asOf);
-  const fullYears = Math.floor(yearsElapsed);
-  const fraction = yearsElapsed - fullYears;
+  const totalMonths = life != null ? life * 12 : Infinity;
+  const elapsed = Math.min(
+    totalMonths,
+    calendarMonthsInclusive(depreciationStartMonth(purchaseDate), asOf),
+  );
 
-  const applyPeriod = (obv: number, fractionOfYear: number): number => {
-    if (obv <= residual || fractionOfYear <= 0) return 0;
-    const raw = obv * rate * fractionOfYear;
-    const maxDep = obv - residual;
-    return normalizeMoneyAmount(Math.min(raw, maxDep));
+  const yearCharge = (opening: number, yearIndex: number): number => {
+    const maxDep = Math.max(0, opening - residual);
+    if (life != null && yearIndex >= life - 1) return normalizeMoneyAmount(maxDep);
+    return normalizeMoneyAmount(Math.min(opening * rate, maxDep));
   };
 
   let opening = cost;
   let accumulated = 0;
-
+  const fullYears = Math.floor(elapsed / 12);
   for (let y = 0; y < fullYears; y++) {
-    const dep = applyPeriod(opening, 1);
+    const dep = yearCharge(opening, y);
     if (dep <= 0) break;
     accumulated = normalizeMoneyAmount(accumulated + dep);
     opening = normalizeMoneyAmount(opening - dep);
   }
 
-  const openingThisYear = opening;
-  const annualFromOpening = applyPeriod(openingThisYear, 1);
-
-  if (fraction > 0) {
-    const dep = applyPeriod(opening, fraction);
-    if (dep > 0) {
-      accumulated = normalizeMoneyAmount(accumulated + dep);
-      opening = normalizeMoneyAmount(opening - dep);
-    }
+  const finished = elapsed >= totalMonths;
+  const annualFromOpening = finished
+    ? lastYearCharge()
+    : yearCharge(opening, fullYears);
+  const partMonths = elapsed - fullYears * 12;
+  if (partMonths > 0) {
+    accumulated = normalizeMoneyAmount(
+      accumulated + (annualFromOpening * partMonths) / 12,
+    );
   }
+  if (finished) accumulated = normalizeMoneyAmount(cost - residual);
+  accumulated = Math.min(accumulated, normalizeMoneyAmount(cost - residual));
 
-  const bookValue = normalizeMoneyAmount(Math.max(residual, cost - accumulated));
+  function lastYearCharge(): number {
+    let obv = cost;
+    let dep = 0;
+    for (let y = 0; y < (life ?? 0); y++) {
+      dep = yearCharge(obv, y);
+      obv = normalizeMoneyAmount(obv - dep);
+    }
+    return dep;
+  }
 
   return {
     annualDepreciation: annualFromOpening,
     monthlyDepreciation: normalizeMoneyAmount(annualFromOpening / 12),
     accumulatedDepreciation: accumulated,
-    bookValue,
+    bookValue: normalizeMoneyAmount(Math.max(residual, cost - accumulated)),
     remainingUsefulLife:
-      usefulLife != null && usefulLife > 0
-        ? normalizeMoneyAmount(Math.max(0, usefulLife - yearsElapsed))
+      life != null
+        ? normalizeMoneyAmount(Math.max(0, life - elapsed / 12))
         : usefulLife,
     depreciationPercentage: ratePercentUsed,
     depreciationPerUnit: null,

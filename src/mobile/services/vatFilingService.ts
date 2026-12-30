@@ -4,7 +4,7 @@ import { computeVatFigures, vatWhtOverviewService } from "./vatWhtOverviewServic
 import { monthLabelFromKey } from "../../utils/lagosCalendar";
 import { FILING_TIMELINE_EVENTS } from "../../constants/filings";
 import { WORKSPACE_TIMELINE_EVENTS } from "../../constants/filingWorkspace";
-import { completionPercentFromStep } from "../../constants/filingWorkspace";
+import { filingCompletionPercent } from "../../constants/filingReadiness";
 import {
   isFilingCompliant,
   reopenPrematurelyClosedFilings,
@@ -304,7 +304,7 @@ export const vatFilingService = {
       period: `${params.periodYear}-${String(params.periodMonth).padStart(2, "0")}`,
       amount: params.amount,
       status: "submitted",
-      completionPercent: completionPercentFromStep(step8.currentStep),
+      completionPercent: filingCompletionPercent(step8),
     };
   },
 };

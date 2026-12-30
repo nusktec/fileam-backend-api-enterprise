@@ -3,14 +3,15 @@ import {
   CHART_ACCOUNTS,
   CHART_BY_CODE,
   CHART_SECTION_ORDER,
+  EQUITY_ACCOUNTS,
+  RETAINED_EARNINGS_ACCOUNT,
   balanceToTrialSides,
   dashboardUsesClosingBalance,
   resolveChartAccountCode,
   type ChartAccount,
 } from "../../constants/chartOfAccounts";
+import { syncBooksLedger } from "../../services/booksLedgerSync";
 import {
-  LEDGER_ACCOUNT_NAMES,
-  LEDGER_ACCOUNTS,
   LEDGER_BOOKS_STATUSES,
   LEDGER_REFERENCE_TYPES,
 } from "../../constants/ledger";
@@ -257,13 +258,6 @@ function buildTrialBalanceSections(movements: Map<string, ChartMovement>) {
   return { sections, totals };
 }
 
-/** Ledger equity accounts shown in the trial balance (not part of the numeric chart). */
-const EQUITY_TB_ACCOUNTS: Array<{ code: string; normalDebit: boolean }> = [
-  { code: LEDGER_ACCOUNTS.SHARE_CAPITAL, normalDebit: false },
-  { code: LEDGER_ACCOUNTS.OWNER_CAPITAL, normalDebit: false },
-  { code: LEDGER_ACCOUNTS.OTHER_EQUITY, normalDebit: false },
-  { code: LEDGER_ACCOUNTS.OWNER_DRAWINGS, normalDebit: true },
-];
 
 function sidesForNet(netDebitMinusCredit: number, normalDebit: boolean) {
   const amount = normalizeMoneyAmount(Math.abs(netDebitMinusCredit));
@@ -282,7 +276,7 @@ function buildEquitySection(
   closingEntries: RawEntry[],
   priorPl: Map<string, ChartMovement>,
 ) {
-  const lines = EQUITY_TB_ACCOUNTS.map(({ code, normalDebit }) => {
+  const lines = EQUITY_ACCOUNTS.map(({ code, name, normalDebit }) => {
     const net = normalizeMoneyAmount(
       closingEntries
         .filter((e) => e.accountCode === code)
@@ -291,7 +285,7 @@ function buildEquitySection(
     const sides = sidesForNet(net, normalDebit);
     return {
       code,
-      name: LEDGER_ACCOUNT_NAMES[code] ?? code,
+      name,
       type: "equity" as const,
       debit: sides.debit,
       credit: sides.credit,
@@ -306,8 +300,8 @@ function buildEquitySection(
   }
   const retained = sidesForNet(normalizeMoneyAmount(priorProfitNet), false);
   lines.push({
-    code: "RETAINED_EARNINGS",
-    name: "Retained Earnings (prior years)",
+    code: RETAINED_EARNINGS_ACCOUNT.code,
+    name: RETAINED_EARNINGS_ACCOUNT.name,
     type: "equity" as const,
     debit: retained.debit,
     credit: retained.credit,
@@ -490,6 +484,7 @@ function ledgerDescriptionForEntry(
   }
   if (sourceType === "asset" && assetNo) {
     if (isReversal) return reversalForDescription("asset", assetNo);
+    if (referenceType === LEDGER_REFERENCE_TYPES.DEPRECIATION) return null;
     return `Asset purchase — ${assetNo}`;
   }
   if (sourceType === "payer" && payerName) {
@@ -521,6 +516,7 @@ function ledgerDescriptionForEntry(
 
 export const ledgerReportService = {
   async getDashboard(userId: string) {
+    await syncBooksLedger(userId);
     const plWindow = dashboardPlPeriod();
     const [asAtEntries, ytdEntries] = await Promise.all([
       fetchBookEntries(userId, { to: plWindow.end }),
@@ -547,10 +543,8 @@ export const ledgerReportService = {
    * the year does (a month used to show only that month's profit).
    */
   async getTrialBalance(userId: string, period: LedgerPeriod) {
-    const plFrom =
-      period.type === "month"
-        ? new Date(Date.UTC(period.year, 0, 1))
-        : period.start;
+    await syncBooksLedger(userId);
+    const plFrom = new Date(Date.UTC(period.year, 0, 1));
     const priorTo = new Date(plFrom.getTime() - 1);
     const [bsClosingEntries, plPeriodEntries, priorPlEntries] =
       await Promise.all([
@@ -575,8 +569,15 @@ export const ledgerReportService = {
       credit: normalizeMoneyAmount(built.totals.credit + equity.section.credit),
     };
     const difference = normalizeMoneyAmount(totals.debit - totals.credit);
+    let profit = 0;
+    for (const mv of combined.values()) {
+      if (mv.account.reportClass === "profit_and_loss") profit -= mv.netDebitMinusCredit;
+    }
     return {
       period: periodPayload(period),
+      basis: "year_to_date",
+      profitAndLossFrom: formatYmd(plFrom),
+      netProfit: normalizeMoneyAmount(profit),
       balanced: difference === 0,
       difference,
       totals,
@@ -585,13 +586,26 @@ export const ledgerReportService = {
   },
 
   async getGeneralLedger(userId: string, period: LedgerPeriod) {
+    await syncBooksLedger(userId);
     const beforeStart = dayBefore(period.start);
     const [openingEntries, periodEntries] = await Promise.all([
       fetchBookEntries(userId, { to: beforeStart }),
       fetchBookEntries(userId, { from: period.start, to: period.end }),
     ]);
 
+    // Same basis as the trial balance: P&L accounts open with year-to-date.
+    const plFrom = new Date(Date.UTC(period.year, 0, 1));
     const openingMap = aggregateToChart(openingEntries);
+    const ytdOpening = aggregateToChart(
+      openingEntries.filter((e) => e.transaction.transactionDate >= plFrom),
+    );
+    const priorOpening = aggregateToChart(
+      openingEntries.filter((e) => e.transaction.transactionDate < plFrom),
+    );
+    const openingFor = (account: ChartAccount) =>
+      (account.reportClass === "profit_and_loss" ? ytdOpening : openingMap).get(
+        account.code,
+      )!.netDebitMinusCredit;
     const originals = await originalSourceMap(userId, periodEntries);
     const labelIds = periodEntries.flatMap((e) => {
       const reversing = isReversingJournal(e.transaction);
@@ -616,14 +630,10 @@ export const ledgerReportService = {
     }
 
     const accounts = CHART_ACCOUNTS.filter((account) => {
-      const opening = openingMap.get(account.code)!;
       const listed = entriesByChart.get(account.code) ?? [];
       const periodDebit = listed.reduce((s, e) => s + e.debit, 0);
       const periodCredit = listed.reduce((s, e) => s + e.credit, 0);
-      const openingNet =
-        account.reportClass === "profit_and_loss"
-          ? 0
-          : opening.netDebitMinusCredit;
+      const openingNet = openingFor(account);
       return (
         openingNet !== 0 ||
         periodDebit > 0 ||
@@ -648,10 +658,7 @@ export const ledgerReportService = {
         const periodCredit = normalizeMoneyAmount(
           listed.reduce((s, e) => s + e.credit, 0),
         );
-        const openingNet =
-          account.reportClass === "profit_and_loss"
-            ? 0
-            : openingMap.get(account.code)!.netDebitMinusCredit;
+        const openingNet = openingFor(account);
         const closingNet = openingNet + periodDebit - periodCredit;
         const openingSides = balanceToTrialSides(account, openingNet);
         const closingSides = balanceToTrialSides(account, closingNet);
@@ -694,7 +701,7 @@ export const ledgerReportService = {
         return {
           code: account.code,
           name: account.name,
-          type: account.lineType,
+          type: account.lineType as string,
           openingDebit: openingSides.debit,
           openingCredit: openingSides.credit,
           periodDebit,
@@ -705,8 +712,61 @@ export const ledgerReportService = {
         };
       });
 
+    let priorNet = 0;
+    for (const mv of priorOpening.values()) {
+      if (mv.account.reportClass === "profit_and_loss") priorNet += mv.netDebitMinusCredit;
+    }
+    for (const eq of [...EQUITY_ACCOUNTS, RETAINED_EARNINGS_ACCOUNT]) {
+      const listed = periodEntries.filter((e) => e.accountCode === eq.code);
+      const openingNet = normalizeMoneyAmount(
+        eq.code === RETAINED_EARNINGS_ACCOUNT.code
+          ? priorNet
+          : openingEntries
+              .filter((e) => e.accountCode === eq.code)
+              .reduce((s, e) => s + e.debit - e.credit, 0),
+      );
+      if (openingNet === 0 && listed.length === 0) continue;
+      const periodDebit = normalizeMoneyAmount(listed.reduce((s, e) => s + e.debit, 0));
+      const periodCredit = normalizeMoneyAmount(listed.reduce((s, e) => s + e.credit, 0));
+      const o = sidesForNet(openingNet, eq.normalDebit);
+      const c = sidesForNet(openingNet + periodDebit - periodCredit, eq.normalDebit);
+      accounts.push({
+        code: eq.code,
+        name: eq.name,
+        type: "equity",
+        openingDebit: o.debit,
+        openingCredit: o.credit,
+        periodDebit,
+        periodCredit,
+        closingDebit: c.debit,
+        closingCredit: c.credit,
+        entries: listed.map((e) => {
+          const reversing = isReversingJournal(e.transaction);
+          const origin = e.transaction.reversalOfId
+            ? originals.get(e.transaction.reversalOfId)
+            : undefined;
+          const sourceType = resolveSourceType(
+            origin?.referenceType ?? e.transaction.referenceType,
+          );
+          return {
+            id: e.id,
+            date: formatYmd(e.transaction.transactionDate),
+            description: e.transaction.description,
+            source: SOURCE_LABEL[sourceType] ?? "Sale",
+            sourceType,
+            sourceId: e.transaction.referenceId,
+            isReversal: reversing,
+            debit: e.debit,
+            credit: e.credit,
+          };
+        }),
+      });
+    }
+
     return {
       period: periodPayload(period),
+      basis: "year_to_date",
+      profitAndLossFrom: formatYmd(plFrom),
       accounts,
     };
   },

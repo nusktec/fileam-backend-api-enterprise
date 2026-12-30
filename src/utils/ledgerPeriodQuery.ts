@@ -87,7 +87,9 @@ export function parseLedgerPeriodQuery(query: {
   const start = utcDate(year, type === "month" ? month! : 1, 1);
   const periodEndDay =
     type === "month" ? lastDayOfMonth(year, month!) : lastDayOfMonth(year, 12);
-  let end = utcDate(year, type === "month" ? month! : 12, periodEndDay);
+  // Whole calendar period, matching the P&L: month-end payroll and
+  // depreciation journals count even before that day arrives.
+  const end = utcDate(year, type === "month" ? month! : 12, periodEndDay);
 
   const todayUtc = utcDate(today.year, today.month, today.day);
   if (start.getTime() > todayUtc.getTime()) {
@@ -95,13 +97,6 @@ export function parseLedgerPeriodQuery(query: {
       400,
       "Missing or invalid query (period, year, month), or a future period",
     );
-  }
-
-  const isCurrentMonth =
-    type === "month" && year === today.year && month === today.month;
-  const isCurrentYear = type === "year" && year === today.year;
-  if (isCurrentMonth || isCurrentYear) {
-    end = todayUtc;
   }
 
   return {
@@ -115,10 +110,10 @@ export function parseLedgerPeriodQuery(query: {
   };
 }
 
-/** Dashboard P&L window: 1 Jan current Lagos year through today. */
+/** Dashboard P&L window: 1 Jan current Lagos year through the end of this month. */
 export function dashboardPlPeriod(): { start: Date; end: Date; asAt: string } {
   const today = lagosYmd();
   const start = utcDate(today.year, 1, 1);
-  const end = utcDate(today.year, today.month, today.day);
-  return { start, end, asAt: formatYmd(end) };
+  const end = utcDate(today.year, today.month, lastDayOfMonth(today.year, today.month));
+  return { start, end, asAt: formatYmd(utcDate(today.year, today.month, today.day)) };
 }

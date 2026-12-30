@@ -391,7 +391,9 @@ export const ledgerPostingService = {
           ? account(LEDGER_ACCOUNTS.LOAN_LIABILITY)
           : bsKind === "tax_payment"
             ? account(LEDGER_ACCOUNTS.TAX_PAYABLE)
-            : account(LEDGER_ACCOUNTS.EXPENSE);
+            : (expense.expenseType ?? "").toUpperCase() === "COGS"
+              ? account(LEDGER_ACCOUNTS.COGS)
+              : account(LEDGER_ACCOUNTS.EXPENSE);
 
     const debitAmount = bsKind ? total : netExpense;
     const vatDebit = !bsKind && inputVat > 0 ? inputVat : 0;
@@ -783,22 +785,32 @@ export const ledgerPostingService = {
     );
   },
 
-  /** Asset purchase — Fixed asset ↑, Bank ↓ */
+  /** Asset purchase — Fixed asset ↑, credit the account it was paid from. */
   async postAssetPurchase(
     userId: string,
     assetId: string,
     cost: number,
     purchaseDate: Date,
     db: DbClient = prisma,
-    creditAccount: string = LEDGER_ACCOUNTS.BANK,
+    creditAccount?: string | null,
   ) {
     const amt = normalizeMoneyAmount(cost);
     if (amt <= 0) return null;
 
     const row = await db.asset.findUnique({
       where: { id: assetId },
-      select: { assetCode: true, assetName: true, assetType: true },
+      select: {
+        assetCode: true,
+        assetName: true,
+        assetType: true,
+        paymentAccount: true,
+      },
     });
+    const paidFrom =
+      creditAccount || row?.paymentAccount || LEDGER_ACCOUNTS.ASSET_OPENING_EQUITY;
+    const credit = paidFrom.startsWith("BANK:")
+      ? await resolveBankLedgerAccount(userId, paidFrom.slice(5), db)
+      : account(paidFrom);
     const label = row?.assetCode || row?.assetName || assetId;
     const assetCode = row?.assetType
       ? fixedAssetLedgerCode(row.assetType)
@@ -812,7 +824,7 @@ export const ledgerPostingService = {
         transactionDate: purchaseDate,
         entries: [
           line(account(assetCode), amt, 0),
-          line(account(creditAccount || LEDGER_ACCOUNTS.BANK), 0, amt),
+          line(credit, 0, amt),
         ],
       },
       db,
@@ -1197,6 +1209,33 @@ export const ledgerPostingService = {
         entries: [
           line(account(LEDGER_ACCOUNTS.COGS), amt, 0),
           line(account(LEDGER_ACCOUNTS.INVENTORY), 0, amt),
+        ],
+      },
+      db,
+    );
+  },
+
+  /** Signed correction to an item's capitalised acquisition cost. */
+  async postInventoryCostAdjustment(
+    userId: string,
+    itemId: string,
+    delta: number,
+    transactionDate: Date,
+    db: DbClient = prisma,
+  ) {
+    const amt = normalizeMoneyAmount(Math.abs(delta));
+    if (amt <= 0) return null;
+    const up = delta > 0;
+    return ledgerService.post(
+      {
+        userId,
+        referenceType: LEDGER_REFERENCE_TYPES.INVENTORY_STOCK_IN,
+        referenceId: `${itemId}:cost:${Date.now()}`,
+        description: `Inventory acquisition cost adjustment ${itemId}`,
+        transactionDate,
+        entries: [
+          line(account(LEDGER_ACCOUNTS.INVENTORY), up ? amt : 0, up ? 0 : amt),
+          line(account(LEDGER_ACCOUNTS.OPENING_BALANCE), up ? 0 : amt, up ? amt : 0),
         ],
       },
       db,

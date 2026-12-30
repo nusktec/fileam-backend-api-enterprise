@@ -64,12 +64,14 @@ export async function listEvidenceVaultDocuments(
 
   try {
     const [documents, categoryCounts, proof] = await Promise.all([
-      evidenceVaultService.listDocuments(clientId, {
-        search,
-        category,
-        dateFrom: dr.range.dateFrom,
-        dateTo: dr.range.dateTo,
-      }),
+      evidenceVaultService
+        .listDocuments(clientId, {
+          search,
+          category,
+          dateFrom: dr.range.dateFrom,
+          dateTo: dr.range.dateTo,
+        })
+        .then((list) => evidenceVaultService.withFileSizes(clientId, list)),
       evidenceVaultService.getCategoryCounts(clientId),
       countRecordsWithoutProof(
         clientId,
@@ -123,7 +125,13 @@ export async function getEvidenceVaultDocument(
     }
     res
       .status(HttpStatusCode.OK)
-      .json(outJson(true, "Document retrieved", doc));
+      .json(
+        outJson(
+          true,
+          "Document retrieved",
+          (await evidenceVaultService.withFileSizes(clientId, [doc]))[0],
+        ),
+      );
   } catch (error) {
     console.error("AI getEvidenceVaultDocument error:", error);
     res

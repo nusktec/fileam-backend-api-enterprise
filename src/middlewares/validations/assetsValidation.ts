@@ -9,6 +9,10 @@ import {
 } from "../../constants/assets";
 import { EXPENDITURE_TYPES } from "../../constants/capitalAllowance";
 import {
+  ASSET_BANK_CODE_FIELDS,
+  ASSET_PAYMENT_FIELDS,
+} from "../../constants/assetClassification";
+import {
   optionalMonetaryAmount,
   requiredMonetaryAmount,
 } from "./monetaryAmountValidation";
@@ -80,6 +84,11 @@ function assertDepreciationFieldsForMethod(
   return true;
 }
 
+const paymentFields = () =>
+  [...ASSET_PAYMENT_FIELDS, ...ASSET_BANK_CODE_FIELDS].map((f) =>
+    check(f).optional({ values: "falsy" }).trim().isString(),
+  );
+
 export const validateCreateAsset = [
   check("assetType")
     .trim()
@@ -124,6 +133,7 @@ export const validateCreateAsset = [
   check("assetLocation").optional().trim().isString(),
   check("additionalNote").optional().trim().isString(),
   check("assignToConsultant").optional().isBoolean().toBoolean(),
+  ...paymentFields(),
   check("expenditureType")
     .trim()
     .notEmpty()
@@ -194,6 +204,14 @@ export const validateUpdateAsset = [
   check("assetLocation").optional({ nullable: true }).trim().isString(),
   check("additionalNote").optional({ nullable: true }).trim().isString(),
   check("assignToConsultant").optional().isBoolean().toBoolean(),
+  ...paymentFields(),
+  check("expenditureType")
+    .optional({ values: "falsy" })
+    .trim()
+    .isIn([...EXPENDITURE_TYPES])
+    .withMessage(
+      `expenditureType must be one of: ${EXPENDITURE_TYPES.join(", ")}`,
+    ),
   body().custom((value, { req }) => {
     // Only enforce method-specific rules when depreciation fields are being patched.
     const touchesDep =

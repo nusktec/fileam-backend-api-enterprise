@@ -21,11 +21,17 @@ import {
   getVatReturns,
   getTaxReturns,
   submitClientVatReturn,
+  withFilingCompletion,
 } from "../services/enterpriseFilingsService";
 import { filingsService } from "../../mobile/services/filingsService";
 import { filingTaxTypeService } from "../services/filingTaxTypeService";
 import { getTaxFilingConstants } from "../../services/taxFilingConstantsService";
 import { HttpReplyError } from "../../utils/httpReplyError";
+import { toEnterpriseCompletion } from "../../constants/filingReadiness";
+import {
+  filingWorkflowService,
+  type FilingActor,
+} from "../services/filingWorkflowService";
 
 export async function getFilingsSummaryHandler(
   req: IRequest,
@@ -34,7 +40,8 @@ export async function getFilingsSummaryHandler(
   const linkedUserId = req.linkedUserId!;
   try {
     const data = await getFilingsSummary(linkedUserId);
-    sendResult(res, "Filings summary", data);
+    const items = await withFilingCompletion(linkedUserId, consultantClientId(req), data.items);
+    sendResult(res, "Filings summary", { ...data, items });
   } catch {
     sendServerError(res, "Failed to get filings summary");
   }
@@ -46,7 +53,11 @@ export async function getVatReturnsHandler(
 ): Promise<void> {
   const linkedUserId = req.linkedUserId!;
   try {
-    const data = await getVatReturns(linkedUserId);
+    const data = await withFilingCompletion(
+      linkedUserId,
+      consultantClientId(req),
+      await getVatReturns(linkedUserId),
+    );
     sendResult(res, "VAT returns", data);
   } catch {
     sendServerError(res, "Failed to get VAT returns");
@@ -71,7 +82,11 @@ export async function getTaxReturnsHandler(
         return;
       }
     }
-    const returns = await getTaxReturns(linkedUserId, taxType);
+    const returns = await withFilingCompletion(
+      linkedUserId,
+      consultantClientId(req),
+      await getTaxReturns(linkedUserId, taxType),
+    );
     sendResult(res, "Tax returns", {
       returns,
       taxTypeFilter: taxType,
@@ -241,7 +256,11 @@ export async function getUnfiledItemsHandler(
 ): Promise<void> {
   const linkedUserId = req.linkedUserId!;
   try {
-    const items = await getUnfiledItems(linkedUserId);
+    const items = await withFilingCompletion(
+      linkedUserId,
+      consultantClientId(req),
+      await getUnfiledItems(linkedUserId),
+    );
     sendResult(res, "Unfiled items", items);
   } catch {
     sendServerError(res, "Failed to get unfiled items");
@@ -268,6 +287,7 @@ export async function listFilingsHandler(
       status,
       dateFrom: dr.range.dateFrom,
       dateTo: dr.range.dateTo,
+      clientId: consultantClientId(req),
     });
     sendPaginated(
       res,
@@ -491,7 +511,11 @@ export async function getFilingReportHandler(
   const linkedUserId = req.linkedUserId!;
   const filingId = getParam(req.params, "filingId");
   try {
-    const report = await getFilingReport(linkedUserId, filingId);
+    const report = await getFilingReport(
+      linkedUserId,
+      filingId,
+      consultantClientId(req),
+    );
     if (!report) {
       sendNotFound(res, "Filing not found");
       return;
@@ -502,7 +526,11 @@ export async function getFilingReportHandler(
   }
 }
 
-/** Same payload as mobile `GET /filings/:id` — timeline, completion, attachments. */
+function consultantClientId(req: IRequest): string {
+  return req.clientId || getParam(req.params, "clientId") || req.linkedUserId!;
+}
+
+/** Same payload as mobile `GET /filings/:id`, with consultant step links. */
 export async function getFilingByIdHandler(
   req: IRequest,
   res: Response,
@@ -515,159 +543,111 @@ export async function getFilingByIdHandler(
       sendNotFound(res, "Filing not found");
       return;
     }
-    sendResult(res, "Filing", data);
+    sendResult(res, "Filing", {
+      ...data,
+      completion: toEnterpriseCompletion(
+        data.completion,
+        consultantClientId(req),
+        data.id,
+      ),
+    });
   } catch {
     sendServerError(res, "Failed to get filing");
   }
 }
 
-async function workspacePathForFiling(
-  linkedUserId: string,
-  filingId: string,
-): Promise<{ path: "vat" | "wht" | "pit" | "cit"; taxType: string } | null> {
+export function filingActorFromRequest(req: IRequest): FilingActor {
+  const name = `${req.user?.firstName ?? ""} ${req.user?.lastName ?? ""}`.trim();
+  return {
+    clientUserId: req.linkedUserId!,
+    clientId: consultantClientId(req),
+    actorId: req.user?.id ?? "consultant",
+    actorName: name || "consultant",
+  };
+}
+
+function workflowHandler(
+  action: (actor: FilingActor, filingId: string, body: unknown) => Promise<unknown>,
+  successMessage: string,
+  failureMessage: string,
+  prepare?: (req: IRequest) => Promise<unknown>,
+) {
+  return async (req: IRequest, res: Response): Promise<void> => {
+    try {
+      const body = prepare ? await prepare(req) : req.body;
+      const data = await action(
+        filingActorFromRequest(req),
+        getParam(req.params, "filingId"),
+        body,
+      );
+      sendResult(res, successMessage, data);
+    } catch (error) {
+      if (error instanceof HttpReplyError) {
+        if (error.statusCode === 404) {
+          sendNotFound(res, error.message);
+          return;
+        }
+        res.status(error.statusCode).json({
+          success: false,
+          status: false,
+          message: error.message,
+          data: error.data ?? null,
+          ...(error.errorCode ? { errorCode: error.errorCode } : {}),
+        });
+        return;
+      }
+      console.error(failureMessage, error);
+      sendServerError(res, failureMessage);
+    }
+  };
+}
+
+/** Optional multipart upload on /proof; JSON bodies pass through. */
+async function proofBody(req: IRequest): Promise<unknown> {
+  const file = req.file;
+  if (!file?.buffer) return req.body;
+  const { MEDIA_CONFIG } = await import("../../config/s3");
+  const allowed = MEDIA_CONFIG.ALLOWED_FILE_TYPES as readonly string[];
+  if (!allowed.includes(file.mimetype)) {
+    throw new HttpReplyError(400, "File type not allowed", null, "VALIDATION_ERROR");
+  }
   const { prisma } = await import("../../config/database");
-  const row = await prisma.taxPayable.findFirst({
-    where: { id: filingId, userId: linkedUserId },
-    select: { taxType: true },
+  const exists = await prisma.taxPayable.count({
+    where: { id: getParam(req.params, "filingId"), userId: req.linkedUserId! },
   });
-  if (!row) return null;
-  const path = row.taxType.trim().toLowerCase();
-  if (path === "vat" || path === "wht" || path === "pit" || path === "cit") {
-    return { path, taxType: row.taxType };
-  }
-  return null;
+  if (!exists) throw new HttpReplyError(404, "Filing not found");
+  const { uploadToS3 } = await import("../../services/mediaUploadService");
+  const uploaded = await uploadToS3({
+    buffer: file.buffer,
+    mimetype: file.mimetype,
+    originalName: file.originalname || "file",
+    folder: MEDIA_CONFIG.UPLOAD_FOLDERS.ENTERPRISE,
+  });
+  if (!uploaded) throw new HttpReplyError(500, "Upload failed. R2 may not be configured.");
+  return { ...req.body, fileUrl: uploaded.url, fileName: req.body?.fileName ?? file.originalname };
 }
 
-export async function completeFilingStepHandler(
-  req: IRequest,
-  res: Response,
-): Promise<void> {
-  const linkedUserId = req.linkedUserId!;
-  const filingId = getParam(req.params, "filingId");
-  const step = Number(req.body?.step ?? req.body?.currentStep);
-  try {
-    const ws = await workspacePathForFiling(linkedUserId, filingId);
-    if (!ws) {
-      sendNotFound(res, "Filing not found");
-      return;
-    }
-    const { filingWorkspaceService } = await import(
-      "../../mobile/services/filingWorkspaceService"
-    );
-    const completed = Array.isArray(req.body?.completedSteps)
-      ? req.body.completedSteps
-      : Number.isFinite(step)
-        ? Array.from({ length: step }, (_, i) => i + 1)
-        : undefined;
-    const data = await filingWorkspaceService.update(linkedUserId, ws.path, {
-      id: filingId,
-      currentStep: Number.isFinite(step) ? step : undefined,
-      completedSteps: completed,
-    });
-    sendResult(res, "Filing step completed", data);
-  } catch (error) {
-    if (error instanceof HttpReplyError) {
-      res.status(error.statusCode).json({ success: false, message: error.message });
-      return;
-    }
-    sendServerError(res, "Failed to complete filing step");
-  }
-}
+export const completeFilingStepHandler = workflowHandler(
+  filingWorkflowService.completeStep,
+  "Filing step completed",
+  "Failed to complete filing step",
+);
 
-export async function uploadFilingProofHandler(
-  req: IRequest,
-  res: Response,
-): Promise<void> {
-  const linkedUserId = req.linkedUserId!;
-  const filingId = getParam(req.params, "filingId");
-  try {
-    const ws = await workspacePathForFiling(linkedUserId, filingId);
-    if (!ws) {
-      sendNotFound(res, "Filing not found");
-      return;
-    }
-    const { filingWorkspaceService } = await import(
-      "../../mobile/services/filingWorkspaceService"
-    );
-    const data = await filingWorkspaceService.update(linkedUserId, ws.path, {
-      id: filingId,
-      submissionProofUrl: req.body?.submissionProofUrl ?? req.body?.proofUrl,
-      submissionProofName: req.body?.submissionProofName,
-      paymentReceiptUrl: req.body?.paymentReceiptUrl,
-      paymentReceiptName: req.body?.paymentReceiptName,
-    });
-    sendResult(res, "Filing proof uploaded", data);
-  } catch (error) {
-    if (error instanceof HttpReplyError) {
-      res.status(error.statusCode).json({ success: false, message: error.message });
-      return;
-    }
-    sendServerError(res, "Failed to upload filing proof");
-  }
-}
+export const uploadFilingProofHandler = workflowHandler(
+  filingWorkflowService.uploadProof,
+  "Filing proof uploaded",
+  "Failed to upload filing proof",
+  proofBody,
+);
 
-export async function confirmFilingPaymentHandler(
-  req: IRequest,
-  res: Response,
-): Promise<void> {
-  const linkedUserId = req.linkedUserId!;
-  const filingId = getParam(req.params, "filingId");
-  const rrr = String(req.body?.rrr ?? "").trim();
-  const amount = Number(req.body?.amount);
-  const date = String(req.body?.date ?? "").trim();
-  if (!rrr || !Number.isFinite(amount) || !date) {
-    sendBadRequest(res, "rrr, amount and date are required");
-    return;
-  }
-  try {
-    const ws = await workspacePathForFiling(linkedUserId, filingId);
-    if (!ws) {
-      sendNotFound(res, "Filing not found");
-      return;
-    }
-    const { filingWorkspaceService } = await import(
-      "../../mobile/services/filingWorkspaceService"
-    );
-    const data = await filingWorkspaceService.update(linkedUserId, ws.path, {
-      id: filingId,
-      rrr,
-      paymentReceiptUrl: req.body?.paymentReceiptUrl,
-    });
-    sendResult(res, "Payment confirmed", { ...data, amount, date, rrr });
-  } catch (error) {
-    if (error instanceof HttpReplyError) {
-      res.status(error.statusCode).json({ success: false, message: error.message });
-      return;
-    }
-    sendServerError(res, "Failed to confirm payment");
-  }
-}
+export const confirmFilingPaymentHandler = workflowHandler(
+  filingWorkflowService.recordPayment,
+  "Payment confirmed",
+  "Failed to confirm payment",
+);
 
-export async function markFilingCompliantHandler(
-  req: IRequest,
-  res: Response,
-): Promise<void> {
-  const linkedUserId = req.linkedUserId!;
-  const filingId = getParam(req.params, "filingId");
-  try {
-    const { filingWorkspaceService } = await import(
-      "../../mobile/services/filingWorkspaceService"
-    );
-    const data = await filingWorkspaceService.completeFiling(
-      linkedUserId,
-      filingId,
-      {
-        rrr: req.body?.rrr,
-        paymentReceiptUrl: req.body?.paymentReceiptUrl,
-        submissionProofUrl: req.body?.submissionProofUrl,
-      },
-    );
-    sendResult(res, "Filing marked compliant", data);
-  } catch (error) {
-    if (error instanceof HttpReplyError) {
-      res.status(error.statusCode).json({ success: false, message: error.message });
-      return;
-    }
-    sendServerError(res, "Failed to mark filing compliant");
-  }
-}
+export const markFilingCompliantHandler = workflowHandler(
+  filingWorkflowService.markCompliant,
+  "Filing marked compliant",
+  "Failed to mark filing compliant",
+);

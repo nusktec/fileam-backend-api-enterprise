@@ -1,6 +1,10 @@
 import { Decimal } from "@prisma/client/runtime/library";
 import { prisma } from "../config/database";
 import { FILING_TIMELINE_EVENTS } from "../constants/filings";
+import {
+  SUBMIT_REFERENCE_STEP,
+  withCompletedStep,
+} from "../constants/filingStatusRules";
 
 /**
  * Creates/updates a tax_payables row for tax types without dedicated filing flows (e.g. CIT, PAYE).
@@ -29,6 +33,23 @@ export const genericTaxFilingService = {
     const submittedAt = new Date();
     const status = params.paymentStatus === "paid" ? "paid" : "submitted";
 
+    const existing = await prisma.taxPayable.findUnique({
+      where: {
+        userId_taxType_periodYear_periodMonth: {
+          userId,
+          taxType,
+          periodYear: params.periodYear,
+          periodMonth: params.periodMonth,
+        },
+      },
+      select: { completedSteps: true },
+    });
+    // submittedAt is cleared on the next list load; step 8 keeps the record.
+    const completedSteps = withCompletedStep(
+      existing?.completedSteps,
+      SUBMIT_REFERENCE_STEP,
+    );
+
     const taxPayable = await prisma.taxPayable.upsert({
       where: {
         userId_taxType_periodYear_periodMonth: {
@@ -49,6 +70,7 @@ export const genericTaxFilingService = {
         filingDueDate,
         status,
         submittedAt,
+        completedSteps,
         documentUrl: params.documentUrl ?? null,
         evidenceVaultId: params.evidenceVaultId ?? null,
         receiptUrl: params.receiptUrl ?? null,
@@ -65,6 +87,7 @@ export const genericTaxFilingService = {
         stateOfOperation: params.stateOfOperation ?? undefined,
         vatRegistrationNumber: params.vatRegistrationNumber ?? undefined,
         status,
+        completedSteps,
       },
     });
 

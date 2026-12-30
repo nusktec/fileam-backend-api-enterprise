@@ -391,6 +391,11 @@ export const taxPayablesService = {
         taxType: { notIn: [...applicable] },
         status: { in: ["pending", "draft"] },
         submittedAt: null,
+        // Keep returns someone has started working through.
+        currentStep: { lte: 1 },
+        completedSteps: { equals: [] },
+        submissionProofUrl: null,
+        payments: { none: {} },
       },
     });
   },

@@ -9,6 +9,7 @@ import {
   sendServerError,
 } from "../utils/controllerHelpers";
 import { specBacklogService } from "../services/specBacklogService";
+import { filingActorFromRequest } from "./enterpriseFilingsController";
 
 function clientUserId(req: IRequest): string | null {
   return req.linkedUserId ?? null;
@@ -67,6 +68,7 @@ export async function getFilingSteps(req: IRequest, res: Response): Promise<void
     const data = await specBacklogService.filingSteps(
       userId,
       String(req.params.filingId),
+      req.clientId || userId,
     );
     if (!data) {
       sendNotFound(res, "Filing not found");
@@ -88,25 +90,18 @@ export async function patchFilingStep(
     return;
   }
   try {
-    const reviewer = req.user
-      ? `${req.user.firstName ?? ""} ${req.user.lastName ?? ""}`.trim() ||
-        "consultant"
-      : "consultant";
     const data = await specBacklogService.updateFilingStep(
-      userId,
+      filingActorFromRequest(req),
       String(req.params.filingId),
-      Number(req.params.stepId),
+      String(req.params.stepId),
       req.body ?? {},
-      reviewer,
     );
-    if (!data) {
-      sendNotFound(res, "Filing not found");
-      return;
-    }
     sendResult(res, "Filing step updated", data);
   } catch (error) {
     if (error instanceof HttpReplyError) {
-      res.status(error.statusCode).json(outJson(false, error.message, null));
+      res
+        .status(error.statusCode)
+        .json(outJson(false, error.message, error.data ?? null, error.errorCode));
       return;
     }
     sendServerError(res, "Failed to update filing step");

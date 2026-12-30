@@ -9,21 +9,7 @@ import {
   ledgerNetByRawCode,
 } from "./ledgerBalanceSheet";
 import { featuresHealthScoreService } from "../features/services/healthScoreService";
-
-const FILING_STEPS = [
-  "Tax Computation",
-  "Review & Validation",
-  "Generate Filing Package",
-  "Generate Government Forms",
-  "Review Filing",
-  "Download & Print",
-  "Open Tax Authority Portal",
-  "Complete & Submit",
-  "Upload Proof of Submission",
-  "Pay Tax",
-  "Upload Payment Receipt",
-  "Mark as Compliant",
-] as const;
+import { filingWorkflowService, type FilingActor } from "./filingWorkflowService";
 
 function n(value: unknown): number {
   return Number(value ?? 0);
@@ -81,7 +67,8 @@ export const specBacklogService = {
     const { chart: periodChart } = chartNetByCode(dAndARaw);
     const salaries = round(books.payroll || chartSum(periodChart, ["6110", "6120"]));
     const otherOperatingExpenses = Math.max(0, operatingExpenses - salaries);
-    const expenseTotal = costOfSales + operatingExpenses;
+    // Same total as the P&L: cost of sales + operating + payroll + depreciation.
+    const expenseTotal = books.expenses;
     const grossProfit = revenue - costOfSales;
     const ebitda = grossProfit - operatingExpenses;
     const depreciationAmortisation = round(books.depreciation || chartSum(periodChart, ["6240", "6250"]));
@@ -114,7 +101,9 @@ export const specBacklogService = {
       year: y,
       summary: {
         healthScore: healthScoreResult.score,
-        revenue,
+        // Unrounded so revenue + otherIncome − expenses equals netProfit.
+        revenue: books.revenue,
+        otherIncome: books.otherIncome,
         expenses: expenseTotal,
         netProfit,
         profitMargin,
@@ -254,80 +243,17 @@ export const specBacklogService = {
     };
   },
 
-  async filingSteps(clientUserId: string, filingId: string) {
-    const filing = await prisma.taxPayable.findFirst({
-      where: { id: filingId, userId: clientUserId },
-    });
-    if (!filing) return null;
-
-    const stored = await prisma.enterpriseFilingPreparationStep.findMany({
-      where: { filingId, clientUserId },
-    });
-    const byId = new Map(stored.map((row) => [row.stepId, row]));
-    const steps = FILING_STEPS.map((name, index) => {
-      const id = index + 1;
-      const row = byId.get(id);
-      return {
-        id,
-        name,
-        status: row?.status ?? "pending",
-        completedAt: row?.completedAt?.toISOString() ?? null,
-        completedBy: row?.completedBy ?? null,
-        note: row?.note ?? null,
-        fileUrl: row?.fileUrl ?? null,
-      };
-    });
-    const complete = steps.filter((s) => s.status === "complete").length;
-    return {
-      steps,
-      overallProgress: Math.round((complete / steps.length) * 100),
-    };
+  async filingSteps(clientUserId: string, filingId: string, clientId = clientUserId) {
+    return filingWorkflowService.getSteps(clientUserId, filingId, clientId);
   },
 
   async updateFilingStep(
-    clientUserId: string,
+    actor: FilingActor,
     filingId: string,
-    stepId: number,
-    body: { status?: string; note?: string; fileUrl?: string },
-    completedBy: string,
+    stepId: string,
+    body: Record<string, unknown>,
   ) {
-    const filing = await prisma.taxPayable.findFirst({
-      where: { id: filingId, userId: clientUserId },
-    });
-    if (!filing) return null;
-    if (!Number.isInteger(stepId) || stepId < 1 || stepId > 12) {
-      throw new HttpReplyError(400, "stepId must be 1–12");
-    }
-    const status = body.status === "complete" ? "complete" : "in_progress";
-    const row = await prisma.enterpriseFilingPreparationStep.upsert({
-      where: { filingId_stepId: { filingId, stepId } },
-      create: {
-        filingId,
-        clientUserId,
-        stepId,
-        status,
-        note: body.note ?? null,
-        fileUrl: body.fileUrl ?? null,
-        completedAt: status === "complete" ? new Date() : null,
-        completedBy: status === "complete" ? completedBy : null,
-      },
-      update: {
-        status,
-        note: body.note ?? null,
-        fileUrl: body.fileUrl ?? null,
-        completedAt: status === "complete" ? new Date() : null,
-        completedBy: status === "complete" ? completedBy : null,
-      },
-    });
-    return {
-      id: row.stepId,
-      name: FILING_STEPS[row.stepId - 1],
-      status: row.status,
-      note: row.note,
-      fileUrl: row.fileUrl,
-      completedAt: row.completedAt?.toISOString() ?? null,
-      completedBy: row.completedBy,
-    };
+    return filingWorkflowService.updateStep(actor, filingId, stepId, body);
   },
 
   /**

@@ -4,6 +4,8 @@ model InventoryItem {
   name                String
   category            String
   purchaseCost        Decimal  @map("purchase_cost") @db.Decimal(14, 2)
+  /** Total direct acquisition costs (freight, delivery) across this item's receipts. Not per unit. */
+  directAcquisitionCost Decimal @default(0) @map("direct_acquisition_cost") @db.Decimal(14, 2)
   sellingPrice        Decimal  @map("selling_price") @db.Decimal(14, 2)
   quantity            Decimal  @db.Decimal(14, 2)
   lowStockAlertLevel  Decimal  @map("low_stock_alert_level") @db.Decimal(14, 2)

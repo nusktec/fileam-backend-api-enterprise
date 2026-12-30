@@ -149,14 +149,18 @@ export const updateBusinessProfile = async (
 ): Promise<void> => {
   try {
     const userId = getAuthUserId(req);
-    const data = matchedData(req, { locations: ["body"] }) as {
+    // includeOptionals keeps explicit nulls so they clear the stored value.
+    const data = matchedData(req, {
+      locations: ["body"],
+      includeOptionals: true,
+    }) as {
       businessName?: string;
-      tin?: string;
-      rcNumber?: string;
-      businessType?: string;
-      stateOfResidence?: string;
-      bankAccount?: string;
-      address?: string;
+      tin?: string | null;
+      rcNumber?: string | null;
+      businessType?: string | null;
+      stateOfResidence?: string | null;
+      bankAccount?: string | null;
+      address?: string | null;
       logo?: string | null;
     };
     let profileFields: ReturnType<typeof extractOptionalBusinessProfileFields> =

@@ -7,6 +7,11 @@ import {
   deriveHubFilingStatus,
   isFilingCompliant,
 } from "../../constants/filingStatusRules";
+import {
+  enterpriseFilingCompletion,
+  toEnterpriseCompletion,
+} from "../../constants/filingReadiness";
+import { syncLegacyFilingSteps } from "../../services/filingProgressService";
 
 function decimalToNumber(d: Decimal | null | undefined): number {
   if (d == null) return 0;
@@ -268,11 +273,12 @@ export async function listFilings(
     status?: string;
     dateFrom?: Date;
     dateTo?: Date;
+    clientId?: string;
   },
 ) {
   const page = opts?.page ?? 1;
   const limit = Math.min(Math.max(1, opts?.limit ?? 20), 100);
-  return filingsService.list(
+  const result = await filingsService.list(
     linkedUserId,
     {
       dbStatus: opts?.status,
@@ -286,6 +292,33 @@ export async function listFilings(
       dateTo: opts?.dateTo,
     },
   );
+  const clientId = opts?.clientId || linkedUserId;
+  return {
+    ...result,
+    data: result.data.map((row) => ({
+      ...row,
+      completion: toEnterpriseCompletion(row.completion, clientId, row.id),
+    })),
+  };
+}
+
+/** Adds shared step progress to rows of the other enterprise filing lists. */
+export async function withFilingCompletion<T extends { id: string }>(
+  linkedUserId: string,
+  clientId: string,
+  rows: T[],
+) {
+  if (rows.length === 0) return [];
+  await syncLegacyFilingSteps(linkedUserId);
+  const payables = await prisma.taxPayable.findMany({
+    where: { userId: linkedUserId, id: { in: rows.map((r) => r.id) } },
+    select: { id: true, taxType: true, status: true, currentStep: true, completedSteps: true },
+  });
+  const byId = new Map(payables.map((p) => [p.id, p]));
+  return rows.map((row) => {
+    const p = byId.get(row.id);
+    return p ? { ...row, ...enterpriseFilingCompletion(p, clientId) } : row;
+  });
 }
 
 export async function createFiling(
@@ -403,7 +436,9 @@ export async function submitClientVatReturn(
 export async function getFilingReport(
   linkedUserId: string,
   filingId: string,
+  clientId = linkedUserId,
 ) {
+  await syncLegacyFilingSteps(linkedUserId, filingId);
   const payable = await prisma.taxPayable.findFirst({
     where: { id: filingId, userId: linkedUserId },
   });
@@ -439,23 +474,7 @@ export async function getFilingReport(
       orderBy: { generatedAt: "desc" },
     }));
 
-  const { filingReadinessChecks, completionFromChecks } = await import(
-    "../../constants/filingReadiness"
-  );
-  const checks = filingReadinessChecks({
-    taxType: payable.taxType,
-    filingId: payable.id,
-    currentStep: payable.currentStep,
-    completedSteps: payable.completedSteps,
-    submittedAt: payable.submittedAt,
-    documentUrl: payable.documentUrl,
-    submissionProofUrl: payable.submissionProofUrl,
-    receiptUrl: payable.receiptUrl,
-    paymentReceiptUrl: payable.paymentReceiptUrl,
-    rrr: payable.rrr,
-    status: payable.status,
-  });
-  const completion = completionFromChecks(checks);
+  const completion = enterpriseFilingCompletion(payable, clientId);
 
   if (fallbackReport) {
     return {

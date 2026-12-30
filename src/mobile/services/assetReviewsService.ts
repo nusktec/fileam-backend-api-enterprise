@@ -1,17 +1,27 @@
 import { Prisma } from "@prisma/client";
 import { prisma } from "../../config/database";
 import {
+  activeConsultantIds,
   clientDisplayName,
+  notifyClientConsultants,
   notifyConsultant,
 } from "../../enterprise/features/services/notificationService";
 import {
   ASSET_HISTORY_ACTION_TYPES,
   ASSET_STATUS,
   CONSULTANT_REVIEW_STATUS,
+  isAssetOnBooks,
   isValidAssetHistoryActionType,
   isValidAssetType,
 } from "../../constants/assets";
 import { HttpReplyError } from "../../utils/httpReplyError";
+import {
+  assertAssetTypeFits,
+  removeAssetPurchasePosting,
+  requireAssetPaymentAccount,
+} from "../../services/assetPosting";
+import { expenditureTypeAfterChange } from "../../constants/assetClassification";
+import { ledgerPostingService } from "../../services/ledgerPostingService";
 import { MEDIA_CONFIG } from "../../config/s3";
 import { uploadToS3 } from "../../services/mediaUploadService";
 import {
@@ -57,6 +67,55 @@ function mapHistoryDetails(
     return details as Record<string, unknown>;
   }
   return {};
+}
+
+export type AssetReviewer = { id: string; name: string };
+
+/** The connected consultant who must approve this owner's assets, if any. */
+export async function findAssetReviewer(userId: string): Promise<AssetReviewer | null> {
+  const [id] = await activeConsultantIds(userId);
+  if (!id) return null;
+  const user = await prisma.user.findUnique({
+    where: { id },
+    select: { firstName: true, lastName: true, organizationName: true },
+  });
+  return user ? { id, name: consultantDisplayName(user) } : null;
+}
+
+export function assetReviewAssignment(reviewer: AssetReviewer) {
+  return {
+    assignToConsultant: true,
+    assignedConsultantId: reviewer.id,
+    consultantReviewStatus: CONSULTANT_REVIEW_STATUS.PENDING_REVIEW,
+    status: ASSET_STATUS.PENDING_REVIEW,
+  };
+}
+
+export async function recordSentToReviewer(
+  db: Parameters<typeof appendAssetHistory>[0],
+  userId: string,
+  assetId: string,
+  reviewer: AssetReviewer,
+) {
+  await appendAssetHistory(db, {
+    userId,
+    assetId,
+    type: "SENT_TO_CONSULTANT",
+    details: { consultantName: reviewer.name, consultantId: reviewer.id },
+  });
+}
+
+export async function notifyAssetReviewer(
+  userId: string,
+  asset: { id: string; assetName: string },
+) {
+  await notifyClientConsultants(userId, (clientName) => ({
+    type: "asset_review",
+    title: "Asset assigned for review",
+    body: `${clientName} submitted ${asset.assetName} for professional review.`,
+    actionUrl: `/clients/${userId}/assets`,
+    dedupeKeyPrefix: `asset_review:${asset.id}:${Date.now()}`,
+  }));
 }
 
 export const assetReviewsService = {
@@ -170,6 +229,8 @@ export const assetReviewsService = {
       bookValue: dep.bookValue,
       purchaseDate: dateToIsoDate(asset.purchaseDate),
       vendor: asset.vendor,
+      paymentAccount: asset.paymentAccount,
+      expenditureType: asset.expenditureType,
       depreciationMethod: asset.depreciationMethod,
       usefulLife: asset.usefulLife,
       remainingUsefulLife: dep.remainingUsefulLife,
@@ -285,6 +346,10 @@ export const assetReviewsService = {
     if (!consultant) {
       throw new HttpReplyError(400, "Consultant not found or not available");
     }
+    if (!isAssetOnBooks(asset.status)) {
+      throw new HttpReplyError(400, `Cannot assign asset with status ${asset.status}`);
+    }
+    assertAssetTypeFits(asset.assetName, asset.assetType);
 
     const updated = await prisma.$transaction(async (tx) => {
       const row = await tx.asset.update({
@@ -307,6 +372,8 @@ export const assetReviewsService = {
       });
       return row;
     });
+
+    await removeAssetPurchasePosting(userId, asset.id);
 
     const clientName = await clientDisplayName(userId);
     await notifyConsultant({
@@ -374,12 +441,30 @@ export const assetReviewsService = {
     };
   },
 
-  async approveReview(userId: string, assetRef: string) {
+  async approveReview(userId: string, assetRef: string, paidFrom?: unknown) {
     const asset = await findOwnedAsset(userId, assetRef);
     if (!asset) throw new HttpReplyError(404, "Asset not found");
     if (!asset.assignToConsultant) {
       throw new HttpReplyError(400, "Asset is not in consultant review");
     }
+    if (asset.consultantReviewStatus === CONSULTANT_REVIEW_STATUS.APPROVED) {
+      throw new HttpReplyError(400, "Review is already approved");
+    }
+    if (!isAssetOnBooks(asset.status)) {
+      throw new HttpReplyError(400, `Cannot approve asset with status ${asset.status}`);
+    }
+    if ((await activeConsultantIds(userId)).length > 0) {
+      throw new HttpReplyError(403, "Only your consultant can approve this asset");
+    }
+    if (!isValidAssetType(asset.assetType)) {
+      throw new HttpReplyError(400, "Invalid asset type");
+    }
+    assertAssetTypeFits(asset.assetName, asset.assetType);
+    const paymentAccount = await requireAssetPaymentAccount(
+      userId,
+      paidFrom,
+      asset.paymentAccount,
+    );
 
     const consultant = asset.assignedConsultantId
       ? await prisma.user.findUnique({
@@ -399,8 +484,22 @@ export const assetReviewsService = {
         data: {
           consultantReviewStatus: CONSULTANT_REVIEW_STATUS.APPROVED,
           status: ASSET_STATUS.ACTIVE,
+          paymentAccount,
+          expenditureType: expenditureTypeAfterChange(
+            asset.expenditureType,
+            asset.assetType,
+            asset.assetType,
+          ),
         },
       });
+      await ledgerPostingService.postAssetPurchase(
+        userId,
+        row.id,
+        Number(row.purchaseCost),
+        row.purchaseDate,
+        tx,
+        paymentAccount,
+      );
       await appendAssetHistory(tx, {
         userId,
         assetId: asset.id,
@@ -418,6 +517,7 @@ export const assetReviewsService = {
     return {
       assetId: updated.assetCode,
       consultantReviewStatus: updated.consultantReviewStatus,
+      paymentAccount,
     };
   },
 

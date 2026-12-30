@@ -13,6 +13,23 @@ import {
   isAssetOnBooks,
   isValidAssetType,
   normalizeDepreciationMethod,
+} from "../../constants/assets";
+import {
+  expenditureTypeAfterChange,
+  readAssetPaymentAccount,
+} from "../../constants/assetClassification";
+import {
+  assetReviewAssignment,
+  findAssetReviewer,
+  notifyAssetReviewer,
+  recordSentToReviewer,
+} from "./assetReviewsService";
+import {
+  assertAssetTypeFits,
+  removeAssetPurchasePosting,
+  resolveAssetPaymentAccount,
+} from "../../services/assetPosting";
+import {
   type AssetStatus,
   type DepreciationMethod,
   type GainLossType,
@@ -775,6 +792,7 @@ function mapAssetRow(
     reversingEntryId?: string | null;
     reversingEntryDate?: Date | null;
     expenditureType?: string | null;
+    paymentAccount?: string | null;
     businessUsePercent?: { toNumber?: () => number } | number | string | null;
     createdAt: Date;
     updatedAt: Date;
@@ -823,6 +841,7 @@ function mapAssetRow(
     assignedConsultantId: asset.assignedConsultantId ?? null,
     consultantReviewStatus: asset.consultantReviewStatus,
     status: asset.status,
+    paymentAccount: asset.paymentAccount ?? null,
     expenditureType: asset.expenditureType ?? null,
     expenditureTypeLabel: asset.expenditureType
       ? capitalAllowanceService.expenditureTypeLabel(
@@ -898,11 +917,18 @@ export const assetsService = {
       assignToConsultant?: boolean;
       expenditureType: string;
       businessUsePercent: number;
+      paymentAccount?: string | null;
+      paidFrom?: string | null;
     },
   ) {
     if (!isValidAssetType(String(data.assetType ?? ""))) {
       throw new HttpReplyError(400, "Invalid asset type");
     }
+    assertAssetTypeFits(data.assetName, data.assetType, 400, data.expenditureType);
+    const paymentAccount = await resolveAssetPaymentAccount(
+      userId,
+      readAssetPaymentAccount(data),
+    );
     assertMonetaryAmountInRange(data.purchaseCost, "purchaseCost");
     assertMonetaryAmountInRange(data.residualValue, "residualValue");
     if (data.depreciationRate != null) {
@@ -919,7 +945,9 @@ export const assetsService = {
       unitProduced: data.unitProduced,
     });
 
-    const assignToConsultant = data.assignToConsultant === true;
+    // With a connected consultant every new asset waits for their approval.
+    const reviewer = await findAssetReviewer(userId);
+    const assignToConsultant = reviewer != null || data.assignToConsultant === true;
     const assetCode = await nextCodedNumber(ASSET_COUNTER_ID, "AST");
     const evidenceUrl = data.evidenceUrl?.trim() || null;
     const purchaseDate = parseDateOnly(data.purchaseDate);
@@ -951,6 +979,7 @@ export const assetsService = {
           additionalNote: data.additionalNote?.trim() || null,
           assignToConsultant,
           expenditureType: data.expenditureType,
+          paymentAccount: paymentAccount ?? null,
           businessUsePercent: dec(data.businessUsePercent),
           consultantReviewStatus: assignToConsultant
             ? CONSULTANT_REVIEW_STATUS.AWAITING
@@ -958,6 +987,7 @@ export const assetsService = {
           status: assignToConsultant
             ? ASSET_STATUS.AWAITING
             : ASSET_STATUS.ACTIVE,
+          ...(reviewer ? assetReviewAssignment(reviewer) : {}),
         },
       });
       await appendAssetHistory(tx, {
@@ -973,9 +1003,11 @@ export const assetsService = {
           assignedEmployee: null,
         },
       });
+      if (reviewer) await recordSentToReviewer(tx, userId, row.id, reviewer);
       return row;
     });
-    if (!data.assignToConsultant) {
+    if (reviewer) await notifyAssetReviewer(userId, asset);
+    if (!assignToConsultant) {
       await ledgerPostingService.postAssetPurchase(
         userId,
         asset.id,
@@ -1006,6 +1038,8 @@ export const assetsService = {
       assetLocation: string | null;
       additionalNote: string | null;
       assignToConsultant: boolean;
+      paymentAccount: string;
+      expenditureType: string;
     }>,
   ) {
     const existing = await prisma.asset.findFirst({
@@ -1022,6 +1056,19 @@ export const assetsService = {
     if (data.assetType != null && !isValidAssetType(String(data.assetType))) {
       throw new HttpReplyError(400, "Invalid asset type");
     }
+    const nextType = data.assetType ?? existing.assetType;
+    const nextName = data.assetName?.trim() ?? existing.assetName;
+    if (nextType !== existing.assetType || nextName !== existing.assetName) {
+      assertAssetTypeFits(nextName, nextType);
+    }
+    const nextExpenditure =
+      data.expenditureType && data.expenditureType !== existing.expenditureType
+        ? data.expenditureType
+        : undefined;
+    if (nextExpenditure) {
+      assertAssetTypeFits("", nextType, 400, nextExpenditure);
+    }
+    const paymentAccount = await resolveAssetPaymentAccount(userId, data.paymentAccount);
     if (data.purchaseCost != null) {
       assertMonetaryAmountInRange(data.purchaseCost, "purchaseCost");
     }
@@ -1078,7 +1125,16 @@ export const assetsService = {
     }
 
     const updateData: Record<string, unknown> = {};
-    if (data.assetType != null) updateData.assetType = data.assetType;
+    if (data.assetType != null) {
+      updateData.assetType = data.assetType;
+      updateData.expenditureType = expenditureTypeAfterChange(
+        existing.expenditureType,
+        existing.assetType,
+        data.assetType,
+      );
+    }
+    if (nextExpenditure) updateData.expenditureType = nextExpenditure;
+    if (paymentAccount) updateData.paymentAccount = paymentAccount;
     if (data.assetName != null) updateData.assetName = data.assetName.trim();
     if (data.purchaseDate != null) {
       updateData.purchaseDate = parseDateOnly(data.purchaseDate);
@@ -1130,14 +1186,40 @@ export const assetsService = {
     if (data.additionalNote !== undefined) {
       updateData.additionalNote = data.additionalNote?.trim() || null;
     }
-    if (data.assignToConsultant !== undefined) {
+    const inReview = isAssetInReviewStatus(existing.status);
+    const approved = existing.consultantReviewStatus === CONSULTANT_REVIEW_STATUS.APPROVED;
+    const returned = existing.consultantReviewStatus === CONSULTANT_REVIEW_STATUS.REJECTED;
+    const reviewer =
+      inReview || (data.assignToConsultant !== undefined && existing.assignToConsultant !== data.assignToConsultant)
+        ? await findAssetReviewer(userId)
+        : null;
+    let sendForReview = false;
+
+    if (reviewer && (inReview || (approved && data.assignToConsultant === false))) {
+      // An edit form may echo the flag; the review stays with the consultant.
+      if (data.assignToConsultant === false && inReview && Object.keys(updateData).length === 0) {
+        throw new HttpReplyError(
+          400,
+          "This asset needs your consultant's approval and cannot be removed from review",
+        );
+      }
+      sendForReview =
+        inReview &&
+        (returned || !existing.assignedConsultantId) &&
+        (Object.keys(updateData).length > 0 || data.assignToConsultant === true);
+    } else if (reviewer && data.assignToConsultant === true && !approved) {
+      sendForReview = true;
+    } else if (data.assignToConsultant !== undefined) {
       updateData.assignToConsultant = data.assignToConsultant;
       if (data.assignToConsultant === true) {
         if (!existing.consultantReviewStatus) {
           updateData.consultantReviewStatus =
             CONSULTANT_REVIEW_STATUS.AWAITING;
         }
-        if (isAssetOnBooks(existing.status)) {
+        if (
+          isAssetOnBooks(existing.status) &&
+          existing.consultantReviewStatus !== CONSULTANT_REVIEW_STATUS.APPROVED
+        ) {
           updateData.status = ASSET_STATUS.AWAITING;
         }
       } else if (data.assignToConsultant === false) {
@@ -1149,14 +1231,39 @@ export const assetsService = {
       }
     }
 
+    if (sendForReview && reviewer) Object.assign(updateData, assetReviewAssignment(reviewer));
+
     if (Object.keys(updateData).length === 0) {
       return mapAssetRow(existing);
     }
 
-    const updated = await prisma.asset.update({
-      where: { id: assetId },
-      data: updateData,
+    const updated = await prisma.$transaction(async (tx) => {
+      const row = await tx.asset.update({
+        where: { id: assetId },
+        data: updateData,
+      });
+      if (sendForReview && reviewer) await recordSentToReviewer(tx, userId, assetId, reviewer);
+      return row;
     });
+    if (sendForReview) await notifyAssetReviewer(userId, updated);
+    if (isAssetInReviewStatus(updated.status)) {
+      await removeAssetPurchasePosting(userId, assetId);
+    } else if (
+      updated.status === ASSET_STATUS.ACTIVE &&
+      (updated.status !== existing.status ||
+        updated.paymentAccount !== existing.paymentAccount ||
+        updated.assetType !== existing.assetType ||
+        d(updated.purchaseCost) !== d(existing.purchaseCost) ||
+        updated.purchaseDate.getTime() !== existing.purchaseDate.getTime())
+    ) {
+      await removeAssetPurchasePosting(userId, assetId);
+      await ledgerPostingService.postAssetPurchase(
+        userId,
+        assetId,
+        d(updated.purchaseCost),
+        updated.purchaseDate,
+      );
+    }
     return mapAssetRow(updated);
   },
 
@@ -1794,6 +1901,9 @@ export const assetsService = {
         `Cannot sell asset with status ${asset.status}`,
       );
     }
+    if (isAssetInReviewStatus(asset.status)) {
+      throw new HttpReplyError(400, "This asset must be approved before it can be sold");
+    }
 
     const saleDate = parseDateOnly(data.saleDate);
     const dep = depFromAsset(asset, saleDate);
@@ -1997,6 +2107,9 @@ export const assetsService = {
         400,
         `Cannot dispose asset with status ${asset.status}`,
       );
+    }
+    if (isAssetInReviewStatus(asset.status)) {
+      throw new HttpReplyError(400, "This asset must be approved before it can be disposed");
     }
 
     const disposalDate = parseDateOnly(data.disposalDate);

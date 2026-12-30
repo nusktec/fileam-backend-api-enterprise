@@ -30,3 +30,13 @@ model EvidenceVaultDocument {
   @@index([userId, linkedRecordDocumentId])
   @@map("evidence_vault_documents")
 }
+
+/** Measured byte size of stored files, recorded on upload or first lookup. */
+model StoredFileSize {
+  /** sha256 of the bucket key or external URL. */
+  id         String   @id
+  bytes      BigInt
+  measuredAt DateTime @default(now()) @map("measured_at")
+
+  @@map("stored_file_sizes")
+}

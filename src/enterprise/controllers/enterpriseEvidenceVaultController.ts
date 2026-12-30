@@ -623,11 +623,12 @@ export async function getClientEvidenceById(
     const { evidenceVaultService } = await import(
       "../../mobile/services/evidenceVaultService"
     );
-    const doc = await evidenceVaultService.getDocumentById(linkedUserId, id);
-    if (!doc) {
+    const found = await evidenceVaultService.getDocumentById(linkedUserId, id);
+    if (!found) {
       sendNotFound(res, "Evidence not found");
       return;
     }
+    const [doc] = await evidenceVaultService.withFileSizes(linkedUserId, [found]);
     const { toSignedFileUrl } = await import("../../utils/signedFileUrl");
     const file = (await import("../../utils/vaultFileType")).assessVaultFile(
       doc.documentUrl,
@@ -639,7 +640,8 @@ export async function getClientEvidenceById(
       dateUploaded: doc.date,
       status: "Recorded",
       fileUrl: await toSignedFileUrl(doc.documentUrl),
-      fileSize: doc.fileSizeKb != null ? doc.fileSizeKb * 1024 : null,
+      fileSize: doc.fileSize ?? 0,
+      fileSizeAvailable: doc.fileSizeAvailable ?? false,
       mimeType: file.mimeType,
       fileType: file.fileType,
       issue_type: file.issue_type,
@@ -672,24 +674,19 @@ export async function linkEvidenceDocument(
     return;
   }
   try {
-    const { prisma } = await import("../../config/database");
-    const row = await prisma.evidenceVaultDocument.findFirst({
-      where: {
-        userId: linkedUserId,
-        OR: [{ id: documentId }, { documentId }],
-      },
-    });
-    if (!row) {
+    const { evidenceVaultService } = await import(
+      "../../mobile/services/evidenceVaultService"
+    );
+    const updated = await evidenceVaultService.linkDocument(
+      linkedUserId,
+      documentId,
+      recordType,
+      recordId,
+    );
+    if (!updated) {
       sendNotFound(res, "Document not found");
       return;
     }
-    const updated = await prisma.evidenceVaultDocument.update({
-      where: { id: row.id },
-      data: {
-        linkedRecord: recordId,
-        linkedRecordDocumentId: `${recordType}:${recordId}`,
-      },
-    });
     sendResult(res, "Document linked", {
       id: updated.id,
       recordType,

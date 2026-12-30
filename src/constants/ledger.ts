@@ -116,6 +116,8 @@ export const LEDGER_ACCOUNTS = {
   PIT_PAYABLE: "PIT_PAYABLE",
   TAX_EXPENSE: "TAX_EXPENSE",
   OPENING_BALANCE: "OPENING_BALANCE",
+  /** Assets brought onto the books with no recorded funding source. */
+  ASSET_OPENING_EQUITY: "ASSET_OPENING_EQUITY",
 } as const;
 
 export const LEDGER_ACCOUNT_NAMES: Record<string, string> = {
@@ -166,6 +168,8 @@ export const LEDGER_ACCOUNT_NAMES: Record<string, string> = {
   [LEDGER_ACCOUNTS.TAX_EXPENSE]: "Income Tax Expense",
   [LEDGER_ACCOUNTS.OPENING_BALANCE]: "Opening Balance",
   [LEDGER_ACCOUNTS.EXISTING_BUSINESS_FUNDS]: "Opening Balance",
+  [LEDGER_ACCOUNTS.ASSET_OPENING_EQUITY]: "Opening Equity - Existing Assets",
+  [LEDGER_ACCOUNTS.OTHER_EQUITY]: "Other Equity",
 };
 
 export type LedgerEntryDraft = {

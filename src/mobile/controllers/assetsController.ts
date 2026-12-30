@@ -7,6 +7,7 @@ import { getAuthUserId } from "../../utils/authHelpers";
 import { PaginationRequest } from "../../middlewares/paginationMiddleware";
 import { HttpReplyError } from "../../utils/httpReplyError";
 import { assetsService } from "../services/assetsService";
+import { readAssetPaymentAccount } from "../../constants/assetClassification";
 import { capitalAllowanceService } from "../services/capitalAllowanceService";
 import { assetUndoService } from "../services/assetUndoService";
 import type {
@@ -178,6 +179,8 @@ export const updateAsset = async (
         data.additionalNote !== undefined
           ? (data.additionalNote as string | null)
           : undefined,
+      paymentAccount: readAssetPaymentAccount(data) as string | undefined,
+      expenditureType: data.expenditureType as string | undefined,
       assignToConsultant:
         data.assignToConsultant !== undefined
           ? Boolean(data.assignToConsultant)

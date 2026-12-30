@@ -6,6 +6,7 @@ import {
 } from "../../constants/chartOfAccounts";
 import { LEDGER_ACCOUNTS, LEDGER_BOOKS_STATUSES } from "../../constants/ledger";
 import { normalizeMoneyAmount } from "../../utils/monetaryAmount";
+import { syncBooksLedger } from "../../services/booksLedgerSync";
 
 /**
  * Net debit minus credit per internal ledger account code.
@@ -20,6 +21,7 @@ export async function ledgerNetByRawCode(
 ): Promise<Map<string, number>> {
   const map = new Map<string, number>();
   if (!userId) return map;
+  await syncBooksLedger(userId);
 
   const rows = await prisma.ledgerEntry.groupBy({
     by: ["accountCode"],
@@ -235,6 +237,7 @@ export async function ledgerCashFlow(
   investing: CashFlowItem[];
   financing: CashFlowItem[];
 }> {
+  await syncBooksLedger(userId);
   const txns = await prisma.ledgerTransaction.findMany({
     where: {
       userId,

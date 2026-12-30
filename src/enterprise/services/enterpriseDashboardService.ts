@@ -6,6 +6,8 @@ import {
   ENTERPRISE_POTENTIAL_TAX_SAVINGS_WEEKLY_CAP_NGN,
   ENTERPRISE_POTENTIAL_TAX_SAVINGS_WEEKLY_RATE,
 } from "../../constants/percentages";
+import { normalizeMoneyAmount } from "../../utils/monetaryAmount";
+import { sumClientsTaxDueThisMonth } from "./clientDashboardService";
 
 function decimalToNumber(d: Decimal | null | undefined): number {
   if (d == null) return 0;
@@ -21,7 +23,7 @@ export async function getGlobalDashboard(consultantUserId: string) {
     where: { consultantUserId, status: "active" },
     select: { userId: true },
   });
-  const clientUserIds = connections.map((c) => c.userId);
+  const clientUserIds = [...new Set(connections.map((c) => c.userId))];
 
   const now = new Date();
   const weekStart = new Date(now);
@@ -60,12 +62,9 @@ export async function getGlobalDashboard(consultantUserId: string) {
     };
   }
 
-  const { getClientDashboard } = await import("./clientDashboardService");
-  let summedTaxDue = 0;
-  for (const id of clientUserIds) {
-    const dash = await getClientDashboard(id);
-    summedTaxDue += dash?.metricData.taxDueThisMonth ?? 0;
-  }
+  const summedTaxDue = normalizeMoneyAmount(
+    await sumClientsTaxDueThisMonth(clientUserIds),
+  );
 
   const [connectionsWithUsers, payables, users] = await Promise.all([
     prisma.consultantConnection.findMany({

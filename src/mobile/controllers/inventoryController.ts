@@ -261,6 +261,18 @@ export const sellFromInventory = async (
   }
 };
 
+type AcquisitionCostBody = {
+  acquisitionCost?: number | null;
+  directAcquisitionCost?: number | null;
+  directAcquisitionCosts?: number | null;
+};
+
+function acquisitionCostOf(data: AcquisitionCostBody): number | undefined {
+  const raw =
+    data.directAcquisitionCost ?? data.directAcquisitionCosts ?? data.acquisitionCost;
+  return raw != null ? Number(raw) : undefined;
+}
+
 export const addInventoryItem = async (
   req: IRequest,
   res: Response,
@@ -279,8 +291,7 @@ export const addInventoryItem = async (
       lowStockAlertLevel: number;
       supplierName?: string;
       supplierId?: string;
-      acquisitionCost?: number;
-    };
+    } & AcquisitionCostBody;
     const detail = await inventoryService.addItem(userId, {
       name: data.name,
       category: data.category,
@@ -290,8 +301,7 @@ export const addInventoryItem = async (
       lowStockAlertLevel: Number(data.lowStockAlertLevel),
       supplierName: data.supplierName,
       supplierId: data.supplierId,
-      acquisitionCost:
-        data.acquisitionCost != null ? Number(data.acquisitionCost) : 0,
+      acquisitionCost: acquisitionCostOf(data) ?? 0,
     });
     res
       .status(HttpStatusCode.CREATED)
@@ -380,10 +390,11 @@ export const restockInventoryItem = async (
     const data = matchedData(req, {
       locations: ["body"],
       includeOptionals: true,
-    }) as { quantity: number; note?: string };
+    }) as { quantity: number; note?: string } & AcquisitionCostBody;
     const detail = await inventoryService.restock(userId, id!, {
       quantity: Number(data.quantity),
       note: data.note,
+      acquisitionCost: acquisitionCostOf(data) ?? 0,
     });
     res
       .status(HttpStatusCode.OK)
@@ -428,8 +439,7 @@ export const adjustInventoryItem = async (
       saleCategory?: string;
       expenseCategory?: string;
       bankCode?: string | null;
-      acquisitionCost?: number;
-    };
+    } & AcquisitionCostBody;
     const detail = await inventoryService.adjustment(userId, id!, {
       direction: data.direction,
       quantity: Number(data.quantity),
@@ -444,8 +454,7 @@ export const adjustInventoryItem = async (
       serviceIncome: data.serviceIncome,
       saleCategory: data.saleCategory,
       expenseCategory: data.expenseCategory,
-      acquisitionCost:
-        data.acquisitionCost != null ? Number(data.acquisitionCost) : 0,
+      acquisitionCost: acquisitionCostOf(data) ?? 0,
     });
     if (!detail) {
       res
@@ -496,6 +505,7 @@ export const updateInventoryItem = async (
       return;
     }
     const detail = await inventoryService.updateItem(userId, id!, {
+      acquisitionCost: acquisitionCostOf(data as AcquisitionCostBody),
       name: data.name as string | undefined,
       category: data.category as string | undefined,
       purchaseCost:

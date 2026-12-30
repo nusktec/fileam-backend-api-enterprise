@@ -4,7 +4,10 @@ import {
   PERCENT,
   KPI_PERCENT_ROUNDING_FACTOR,
 } from "../../constants/percentages";
-import { buildTaxPersonaGuidancePayload } from "../../constants/taxPersona";
+import {
+  buildTaxGuidanceLines,
+  buildTaxPersonaGuidancePayload,
+} from "../../constants/taxPersona";
 import { taxComputationService } from "./taxComputationService";
 import { liveExpenseWhere } from "../../utils/liveBookQuery";
 import { computeEmployeeMonthlyGrossPay } from "./employeesService";
@@ -103,6 +106,15 @@ export const analyticsService = {
     const taxPersonaGuidance = buildTaxPersonaGuidancePayload(
       personaRow?.taxPersona,
       personaRow?.solopreneurRegistration,
+    );
+    // Same flags as /tax-computation and /tax-payables.
+    const { resolveClientTaxProfile } = await import(
+      "../../enterprise/services/clientTaxProfile"
+    );
+    const taxProfile = await resolveClientTaxProfile(userId);
+    taxPersonaGuidance.applicableTaxes = { ...taxProfile.applicableTaxes };
+    taxPersonaGuidance.taxes = buildTaxGuidanceLines(
+      taxPersonaGuidance.applicableTaxes,
     );
 
     const label =

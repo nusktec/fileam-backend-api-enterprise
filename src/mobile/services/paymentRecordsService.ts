@@ -70,9 +70,26 @@ export const paymentRecordsService = {
     const newTotalPaid = previousPaid + data.amountPaid;
     const status = derivePayableStatus(totalPayable, newTotalPaid);
 
+    const settled = (data.status ?? "completed") === "completed";
+    const { filingPaymentSummary, paymentProgressPatch } = await import(
+      "../../services/filingCompliance"
+    );
+    const { isFilingCompliant } = await import("../../constants/filingStatusRules");
+    const progress =
+      settled && !isFilingCompliant(taxPayable)
+        ? paymentProgressPatch(
+            taxPayable,
+            [],
+            filingPaymentSummary({
+              totalPayable,
+              payments: [...taxPayable.payments, record],
+            }).fullyPaid,
+          )
+        : {};
+
     await prisma.taxPayable.update({
       where: { id: taxPayableId },
-      data: { status },
+      data: { status, ...progress },
     });
 
     if (data.status === "completed" || data.status === undefined) {

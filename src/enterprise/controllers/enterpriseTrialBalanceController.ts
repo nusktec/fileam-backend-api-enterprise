@@ -29,9 +29,6 @@ export async function getClientTrialBalance(
   try {
     const clientUserId = req.linkedUserId!;
     const period = parseLedgerPeriodQuery(req.query);
-    const { repairExpenseDebits, repairMissingJournals } = await import("../services/clientBooksService");
-    await repairMissingJournals(clientUserId).catch(() => undefined);
-    await repairExpenseDebits(clientUserId).catch(() => undefined);
     const data = await ledgerReportService.getTrialBalance(clientUserId, period);
     const { prisma } = await import("../../config/database");
     const stages = await prisma.enterprisePipelineStage.findMany({

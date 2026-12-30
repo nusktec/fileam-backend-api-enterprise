@@ -3,6 +3,41 @@ import { prisma } from "../../config/database";
 import { PERCENT_TWO_DECIMAL_ROUND } from "../../constants/percentages";
 import type { EvidenceVaultUploadInput, EvidenceVaultSignInput } from "../../interfaces/enterprise/evidenceVault";
 import { enterpriseFinancialsService } from "./enterpriseFinancialsService";
+import {
+  bytesToKb,
+  fileIdentity,
+  getFileSize,
+  getFileSizes,
+  resolveFileSize,
+} from "../../utils/fileSize";
+
+async function withCompanyFileSizes<
+  T extends { companyId: string; fileUrl: string | null; fileSizeKb: number | null },
+>(docs: T[]): Promise<Array<T & ReturnType<typeof resolveFileSize>>> {
+  const sizes = await getFileSizes(docs.map((d) => d.fileUrl));
+  const unknown = docs
+    .filter((d) => d.fileUrl && !d.fileSizeKb && sizes.get(d.fileUrl) == null)
+    .map((d) => d.fileUrl!);
+  const knownKb = new Map<string, number>();
+  if (unknown.length > 0) {
+    const companyIds = [...new Set(docs.map((d) => d.companyId))];
+    const rows = await prisma.enterpriseEvidenceDocument.findMany({
+      where: { companyId: { in: companyIds }, fileSizeKb: { gt: 0 }, fileUrl: { not: null } },
+      select: { fileUrl: true, fileSizeKb: true },
+    });
+    for (const r of rows) {
+      const id = fileIdentity(r.fileUrl);
+      if (id && r.fileSizeKb) knownKb.set(id, r.fileSizeKb);
+    }
+  }
+  return docs.map((d) => ({
+    ...d,
+    ...resolveFileSize(
+      d.fileUrl ? sizes.get(d.fileUrl) : null,
+      d.fileSizeKb || knownKb.get(fileIdentity(d.fileUrl) ?? ""),
+    ),
+  }));
+}
 
 const EVIDENCE_CATEGORIES = [
   "Sales-Transactions",
@@ -33,7 +68,10 @@ export const enterpriseEvidenceVaultService = {
           const { evidenceVaultService } = await import(
             "../../mobile/services/evidenceVaultService"
           );
-          const docs = await evidenceVaultService.listDocuments(linkedUserId);
+          const docs = await evidenceVaultService.withFileSizes(
+            linkedUserId,
+            await evidenceVaultService.listDocuments(linkedUserId),
+          );
           let totalKb = 0;
           for (const d of docs) totalKb += d.fileSizeKb ?? 0;
           const usedGb = totalKb / (1024 * 1024);
@@ -132,9 +170,11 @@ export const enterpriseEvidenceVaultService = {
       where: { id: companyId },
     });
     if (!company) return null;
-    const docs = await prisma.enterpriseEvidenceDocument.findMany({
-      where: { companyId },
-    });
+    const docs = await withCompanyFileSizes(
+      await prisma.enterpriseEvidenceDocument.findMany({
+        where: { companyId },
+      }),
+    );
     let totalKb = 0;
     for (const d of docs) totalKb += d.fileSizeKb ?? 0;
     const usedGb = totalKb / (1024 * 1024);
@@ -185,15 +225,20 @@ export const enterpriseEvidenceVaultService = {
       const limit = Math.min(Math.max(1, opts?.limit ?? 10), 100);
       const start = (page - 1) * limit;
       const { toSignedFileUrl } = await import("../../utils/signedFileUrl");
+      const pageDocs = await evidenceVaultService.withFileSizes(
+        linkedUserId,
+        docs.slice(start, start + limit),
+      );
       const data = await Promise.all(
-        docs.slice(start, start + limit).map(async (d) => ({
+        pageDocs.map(async (d) => ({
           id: d.id,
           documentName: d.name,
           category: d.category,
           dateUploaded: d.date,
           status: "Recorded",
           fileUrl: await toSignedFileUrl(d.documentUrl),
-          fileSize: d.fileSizeKb != null ? d.fileSizeKb * 1024 : null,
+          fileSize: d.fileSize ?? 0,
+          fileSizeAvailable: d.fileSizeAvailable ?? false,
           mimeType: null as string | null,
         })),
       );
@@ -247,14 +292,15 @@ export const enterpriseEvidenceVaultService = {
     ]);
     const { toSignedFileUrl } = await import("../../utils/signedFileUrl");
     const data = await Promise.all(
-      list.map(async (d) => ({
+      (await withCompanyFileSizes(list)).map(async (d) => ({
         id: d.id,
         documentName: d.documentName,
         category: d.category,
         dateUploaded: d.documentDate,
         status: d.status,
         fileUrl: await toSignedFileUrl(d.fileUrl),
-        fileSize: d.fileSizeKb != null ? d.fileSizeKb * 1024 : null,
+        fileSize: d.fileSize,
+        fileSizeAvailable: d.fileSizeAvailable,
         mimeType: null as string | null,
       })),
     );
@@ -270,11 +316,12 @@ export const enterpriseEvidenceVaultService = {
       const { evidenceVaultService } = await import(
         "../../mobile/services/evidenceVaultService"
       );
-      const doc = await evidenceVaultService.getDocumentById(
+      const found = await evidenceVaultService.getDocumentById(
         linkedUserId,
         documentId,
       );
-      if (!doc) return null;
+      if (!found) return null;
+      const [doc] = await evidenceVaultService.withFileSizes(linkedUserId, [found]);
       const { toSignedFileUrl } = await import("../../utils/signedFileUrl");
       return {
         id: doc.id,
@@ -283,7 +330,8 @@ export const enterpriseEvidenceVaultService = {
         documentDate: doc.date,
         status: "Recorded",
         fileUrl: await toSignedFileUrl(doc.documentUrl),
-        fileSize: doc.fileSizeKb != null ? doc.fileSizeKb * 1024 : null,
+        fileSize: doc.fileSize ?? 0,
+        fileSizeAvailable: doc.fileSizeAvailable ?? false,
         mimeType: null,
         linkedRecord: doc.linkedRecord,
       };
@@ -294,7 +342,8 @@ export const enterpriseEvidenceVaultService = {
     });
     if (!doc) return null;
     const { toSignedFileUrl } = await import("../../utils/signedFileUrl");
-    return { ...doc, fileUrl: await toSignedFileUrl(doc.fileUrl) };
+    const [sized] = await withCompanyFileSizes([doc]);
+    return { ...sized, fileUrl: await toSignedFileUrl(doc.fileUrl) };
   },
 
   async getApprovers(_companyId: string) {
@@ -440,6 +489,11 @@ export const enterpriseEvidenceVaultService = {
       where: { id: companyId },
     });
     if (!company) return null;
+    let fileSizeKb = Number(data.fileSizeKb) > 0 ? Math.ceil(Number(data.fileSizeKb)) : null;
+    if (fileSizeKb == null && data.fileUrl) {
+      const bytes = await getFileSize(data.fileUrl);
+      if (bytes != null) fileSizeKb = bytesToKb(bytes);
+    }
     return prisma.enterpriseEvidenceDocument.create({
       data: {
         companyId,
@@ -448,7 +502,7 @@ export const enterpriseEvidenceVaultService = {
         documentDate: data.documentDate,
         description: data.description ?? null,
         fileUrl: data.fileUrl ?? null,
-        fileSizeKb: data.fileSizeKb ?? null,
+        fileSizeKb,
         status: "Pending",
         uploaderId: data.uploaderId ?? null,
       },

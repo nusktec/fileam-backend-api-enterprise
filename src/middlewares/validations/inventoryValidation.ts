@@ -1,6 +1,18 @@
 import { check, body } from "express-validator";
 import { handleValidation } from "../errorHandler";
 
+/** Total acquisition cost for the receipt; all three names are accepted. */
+const acquisitionCostChecks = [
+  "acquisitionCost",
+  "directAcquisitionCost",
+  "directAcquisitionCosts",
+].map((field) =>
+  check(field)
+    .optional({ values: "null" })
+    .isFloat({ min: 0 })
+    .withMessage(`${field} must be a non-negative number`),
+);
+
 export const validateAddInventoryItem = [
   check("name").trim().notEmpty().withMessage("name is required"),
   check("category").trim().notEmpty().withMessage("category is required"),
@@ -18,10 +30,7 @@ export const validateAddInventoryItem = [
     .withMessage("lowStockAlertLevel must be non-negative"),
   check("supplierName").optional().trim().isString(),
   check("supplierId").optional().trim().isString(),
-  check("acquisitionCost")
-    .optional()
-    .isFloat({ min: 0 })
-    .withMessage("acquisitionCost must be a non-negative number"),
+  ...acquisitionCostChecks,
   handleValidation,
 ];
 
@@ -76,6 +85,7 @@ export const validateInventoryRestock = [
     .isFloat({ gt: 0 })
     .withMessage("quantity must be a positive number"),
   check("note").optional().trim().isString(),
+  ...acquisitionCostChecks,
   handleValidation,
 ];
 
@@ -122,10 +132,7 @@ export const validateInventoryAdjustment = [
     .isString()
     .isLength({ min: 1, max: 255 })
     .withMessage("expenseCategory must be 1–255 characters when provided"),
-  check("acquisitionCost")
-    .optional()
-    .isFloat({ min: 0 })
-    .withMessage("acquisitionCost must be a non-negative number"),
+  ...acquisitionCostChecks,
   handleValidation,
 ];
 
@@ -150,6 +157,7 @@ export const validateUpdateInventoryItem = [
     .withMessage("lowStockAlertLevel must be non-negative"),
   check("supplierName").optional({ nullable: true }).trim().isString(),
   check("supplierId").optional({ nullable: true }).trim().isString(),
+  ...acquisitionCostChecks,
   handleValidation,
 ];
 

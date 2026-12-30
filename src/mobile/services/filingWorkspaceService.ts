@@ -6,7 +6,6 @@ import {
   CIT_PERIOD_MONTH,
 } from "../../constants/citFiling";
 import {
-  completionPercentFromStep,
   defaultWorkspacePeriod,
   taxTypeFromPath,
   WORKSPACE_TIMELINE_EVENTS,
@@ -23,11 +22,32 @@ import { monthlyFilingDueDateUtc } from "../../constants/taxPayable";
 import { HttpReplyError } from "../../utils/httpReplyError";
 import { normalizeMoneyAmount } from "../../utils/monetaryAmount";
 import {
-  COMPLIANT_STEP,
+  FILING_HUB_TAX_TYPES,
   deriveHubFilingStatus,
   isFilingCompliant,
   reopenPrematurelyClosedFilings,
 } from "../../constants/filingStatusRules";
+import {
+  FILING_STEP,
+  allFilingSteps,
+  effectiveCompletedSteps,
+  filingCompletionPercent,
+  filingProgressPatch,
+  normalizeFilingSteps,
+} from "../../constants/filingReadiness";
+import {
+  assertFilingReady,
+  compliantFilingPatch,
+  filingPaymentSummary,
+  filled,
+  hasClientPaymentEvidence,
+  paymentReceiptOf,
+  recordClientFilingPayment,
+  submissionProofOf,
+  supportedFilingSteps,
+  withLockedFiling,
+} from "../../services/filingCompliance";
+import { syncLegacyFilingSteps } from "../../services/filingProgressService";
 import { citFilingService } from "./citFilingService";
 import {
   generateFilingDocuments,
@@ -167,7 +187,7 @@ function mapWorkspaceRow(
   readOnly = false,
 ) {
   const taxType = row.taxType.trim().toUpperCase() as WorkspaceTaxType;
-  const completedSteps = parseJsonArray<number>(row.completedSteps);
+  const completedSteps = effectiveCompletedSteps(row);
   const reviewedDocumentIds = parseJsonArray<string>(row.reviewedDocumentIds);
   const status = deriveWorkspaceStatus(row);
   const amount = d(row.totalPayable);
@@ -188,13 +208,7 @@ function mapWorkspaceRow(
     periodYear: row.periodYear,
     periodMonth: row.periodMonth,
     status,
-    completionPercent:
-      isFilingCompliant(row) ||
-      row.status === "paid" ||
-      row.status === "overpaid" ||
-      row.currentStep >= COMPLIANT_STEP
-        ? 100
-        : completionPercentFromStep(row.currentStep),
+    completionPercent: filingCompletionPercent(row),
     amount,
     dueDate: row.filingDueDate.toISOString().slice(0, 10),
     frozen: row.frozen,
@@ -307,6 +321,7 @@ export const filingWorkspaceService = {
     );
 
     await reopenPrematurelyClosedFilings(userId);
+    await syncLegacyFilingSteps(userId);
     let row = await findWorkspace(userId, taxType, periodYear, periodMonth);
     if (row && isFilingCompliant(row)) {
       return mapWorkspaceRow(row, true);
@@ -423,6 +438,42 @@ export const filingWorkspaceService = {
     }
     if (body.portalOpenedAt != null) {
       updateData.portalOpenedAt = new Date(String(body.portalOpenedAt));
+    }
+
+    // Evidence recorded here without an explicit step list completes its step.
+    if (body.completedSteps == null && updateData.completedSteps == null) {
+      const extra: number[] = [];
+      if (filled(body.submissionProofUrl)) extra.push(FILING_STEP.PROOF);
+      if (filled(body.rrr)) extra.push(FILING_STEP.PAYMENT);
+      if (filled(body.paymentReceiptUrl)) extra.push(FILING_STEP.RECEIPT);
+      if (extra.length > 0) {
+        updateData.completedSteps = normalizeFilingSteps([
+          ...normalizeFilingSteps(existing.completedSteps),
+          ...extra,
+        ]);
+      }
+    }
+
+    // Steps 9-11 count only with their evidence; step 12 only through completion.
+    const next = { ...existing, ...updateData } as typeof existing;
+    const currentStep = Number.isInteger(next.currentStep)
+      ? Math.min(FILING_STEP.COMPLIANT, Math.max(1, next.currentStep))
+      : existing.currentStep;
+    const wanted = effectiveCompletedSteps({ ...next, currentStep });
+    const payments = await prisma.paymentRecord.findMany({
+      where: { taxPayableId: existing.id, status: "completed" },
+      select: { amountPaid: true },
+    });
+    const kept = supportedFilingSteps(wanted, { ...next, payments }, { inProgress: true });
+    if (kept.length !== wanted.length) {
+      Object.assign(updateData, filingProgressPatch(kept));
+    } else {
+      if (updateData.currentStep != null) updateData.currentStep = currentStep;
+      if (updateData.completedSteps != null) {
+        updateData.completedSteps = normalizeFilingSteps(updateData.completedSteps).filter(
+          (s) => s < FILING_STEP.COMPLIANT,
+        );
+      }
     }
 
     await prisma.taxPayable.update({ where: { id }, data: updateData });
@@ -787,58 +838,113 @@ export const filingWorkspaceService = {
       rrr?: string;
       paymentReceiptUrl?: string;
       submissionProofUrl?: string;
-    },
+      amountPaid?: number | string;
+    } = {},
   ) {
-    const row = await loadWorkspaceRow(filingId, userId);
-    if (isFilingCompliant(row)) {
-      return mapWorkspaceRow(row);
+    body = body ?? {};
+    const rawAmount = body.amountPaid;
+    let declared: number | undefined;
+    if (rawAmount != null && rawAmount !== "") {
+      declared = Math.round(Number(rawAmount) * 100) / 100;
+      if (!Number.isFinite(declared) || declared < 0 || declared > 999_999_999_999) {
+        throw new HttpReplyError(400, "amountPaid must be a valid amount.", null, "VALIDATION_ERROR");
+      }
     }
 
-    const amount = d(row.totalPayable);
-    const updateData: Record<string, unknown> = {};
-    if (body.rrr != null) updateData.rrr = String(body.rrr);
-    if (body.paymentReceiptUrl != null) {
-      updateData.paymentReceiptUrl = String(body.paymentReceiptUrl);
-    }
-    if (body.submissionProofUrl != null) {
-      updateData.submissionProofUrl = String(body.submissionProofUrl);
-    }
+    const result = await withLockedFiling(userId, filingId, async (tx, row) => {
+      if (isFilingCompliant(row)) return null;
+      const evidence = {
+        rrr: filled(body.rrr),
+        paymentReceiptUrl: filled(body.paymentReceiptUrl),
+        submissionProofUrl: filled(body.submissionProofUrl),
+      };
+      const next = {
+        ...row,
+        rrr: evidence.rrr ?? row.rrr,
+        paymentReceiptUrl: evidence.paymentReceiptUrl ?? row.paymentReceiptUrl,
+        submissionProofUrl: evidence.submissionProofUrl ?? row.submissionProofUrl,
+        payments: [...row.payments],
+      };
+      const before = filingPaymentSummary(next);
+      const rrr = filled(next.rrr);
 
-    const rrr = String(body.rrr ?? row.rrr ?? "").trim();
-    const receipt = String(
-      body.paymentReceiptUrl ?? row.paymentReceiptUrl ?? "",
-    ).trim();
+      if (before.due > 0 && rrr && paymentReceiptOf(next)) {
+        const repeated =
+          filled(body.rrr) != null &&
+          row.payments.some((p) => p.externalReference === rrr);
+        const amount =
+          declared !== undefined
+            ? repeated ? 0 : declared
+            : hasClientPaymentEvidence(next) ? before.due : 0;
+        if (amount > 0) {
+          next.payments.push(await recordClientFilingPayment(tx, row, amount, rrr));
+        }
+      }
 
-    if (amount > 0 && (!rrr || !receipt)) {
-      throw new HttpReplyError(
-        400,
-        "rrr and paymentReceiptUrl are required when the amount is above 0.",
-        null,
-        "VALIDATION_ERROR",
+      const steps = new Set(effectiveCompletedSteps(row));
+      // Tax types without a workspace have no way to tick steps 1-8 here.
+      const hasWorkspace = (FILING_HUB_TAX_TYPES as readonly string[]).includes(
+        row.taxType.trim().toUpperCase(),
       );
-    }
+      if (!hasWorkspace) {
+        for (const s of allFilingSteps()) if (s <= FILING_STEP.SUBMIT) steps.add(s);
+      }
+      if (submissionProofOf(next)) steps.add(FILING_STEP.PROOF);
+      if (paymentReceiptOf(next)) steps.add(FILING_STEP.RECEIPT);
+      if (filingPaymentSummary(next).fullyPaid) steps.add(FILING_STEP.PAYMENT);
 
-    updateData.status = "paid";
-    updateData.paymentStatus = "paid";
-    updateData.currentStep = COMPLIANT_STEP;
-    updateData.completedSteps = Array.from(
-      { length: COMPLIANT_STEP },
-      (_, i) => i + 1,
-    );
-
-    const updated = await prisma.taxPayable.update({
-      where: { id: filingId },
-      data: updateData,
-      include: { documents: { orderBy: { documentId: "asc" } } },
+      const pay = assertFilingReady([...steps], next, { clientEvidence: true });
+      await tx.taxPayable.update({
+        where: { id: row.id },
+        data: { ...evidence, ...compliantFilingPatch(row, pay.totalPaid) },
+      });
+      await tx.filingTimelineEvent.create({
+        data: {
+          taxPayableId: row.id,
+          event: WORKSPACE_TIMELINE_EVENTS.COMPLIANT,
+          description:
+            pay.due <= 0 ? "Nil return marked compliant." : "Payment evidence recorded.",
+          eventDate: new Date(),
+        },
+      });
+      return { row, pay };
     });
 
-    await appendTimeline(
-      filingId,
-      WORKSPACE_TIMELINE_EVENTS.COMPLIANT,
-      amount <= 0 ? "Nil return marked compliant." : "Payment evidence recorded.",
-    );
+    if (result) {
+      try {
+        const { clearFilingAlerts, clientDisplayName } = await import(
+          "../../enterprise/features/services/notificationService"
+        );
+        await clearFilingAlerts(filingId);
+        const { featuresAuditTrailService } = await import(
+          "../../enterprise/features/services/auditTrailService"
+        );
+        await featuresAuditTrailService.recordEvent({
+          txId: filingId,
+          clientUserId: userId,
+          clientName: await clientDisplayName(userId),
+          amount: result.pay.due,
+          actor: userId,
+          actorType: "mobile_user",
+          type: "filing_marked_compliant",
+          reason: `${result.row.taxType} return ${periodLabel(result.row.taxType, result.row.periodYear, result.row.periodMonth)}: marked compliant`,
+          category: "Expense",
+          transactionDate: new Date(),
+          highRisk: true,
+        });
+      } catch (error) {
+        console.error("Failed to record filing completion:", error);
+      }
+    }
 
-    return mapWorkspaceRow(updated);
+    const out = mapWorkspaceRow(await loadWorkspaceRow(filingId, userId));
+    return result
+      ? { ...out, totalPaid: result.pay.totalPaid, balanceDue: result.pay.balanceDue }
+      : out;
+  },
+
+  async getById(userId: string, filingId: string) {
+    return mapWorkspaceRow(await loadWorkspaceRow(filingId, userId));
   },
 
   mapWorkspaceForDetail(row: Awaited<ReturnType<typeof findWorkspace>>) {

@@ -165,6 +165,8 @@ export const ledgerService = {
 
   /** Net balance per account from posted ledger lines (debit − credit, asset-normal). */
   async getPostedBalances(userId: string) {
+    const { syncBooksLedger } = await import("./booksLedgerSync");
+    await syncBooksLedger(userId);
     const entries = await prisma.ledgerEntry.findMany({
       where: {
         transaction: {

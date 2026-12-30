@@ -32,12 +32,14 @@ export const listDocuments = async (
       return;
     }
     const [documents, counts] = await Promise.all([
-      evidenceVaultService.listDocuments(userId, {
-        search,
-        category,
-        dateFrom: dr.range.dateFrom,
-        dateTo: dr.range.dateTo,
-      }),
+      evidenceVaultService
+        .listDocuments(userId, {
+          search,
+          category,
+          dateFrom: dr.range.dateFrom,
+          dateTo: dr.range.dateTo,
+        })
+        .then((list) => evidenceVaultService.withFileSizes(userId, list)),
       evidenceVaultService.getCategoryCounts(userId),
     ]);
     res.status(HttpStatusCode.OK).json(
@@ -73,7 +75,9 @@ export const createDocument = async (
       name?: string;
       fileSizeKb?: number;
     };
-    const doc = await evidenceVaultService.createDocument(userId, body);
+    const [doc] = await evidenceVaultService.withFileSizes(userId, [
+      await evidenceVaultService.createDocument(userId, body),
+    ]);
     res
       .status(HttpStatusCode.CREATED)
       .json(outJson(true, "Document created", doc));
@@ -127,7 +131,13 @@ export const getDocumentById = async (
     }
     res
       .status(HttpStatusCode.OK)
-      .json(outJson(true, "Document retrieved", doc));
+      .json(
+        outJson(
+          true,
+          "Document retrieved",
+          (await evidenceVaultService.withFileSizes(userId, [doc]))[0],
+        ),
+      );
   } catch (error) {
     if (replyVaultError(res, error)) return;
     res

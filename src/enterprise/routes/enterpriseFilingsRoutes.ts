@@ -25,6 +25,7 @@ import {
   getFilingSteps,
   patchFilingStep,
 } from "../controllers/specBacklogController";
+import { uploadSingle, handleUploadError } from "../../middlewares/uploadMiddleware";
 import { enterpriseValidations } from "../../middlewares/validations/enterpriseValidation";
 
 const router = express.Router({ mergeParams: true });
@@ -60,6 +61,8 @@ router.post(
 router.post(
   "/:filingId/proof",
   ...enterpriseValidations.validateFilingIdParam,
+  uploadSingle,
+  handleUploadError,
   uploadFilingProofHandler,
 );
 router.post(

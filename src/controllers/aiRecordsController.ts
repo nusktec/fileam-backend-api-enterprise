@@ -133,7 +133,10 @@ export async function getRecords(
       );
       const start = (page - 1) * limit;
       data = {
-        data: documents.slice(start, start + limit),
+        data: await evidenceVaultService.withFileSizes(
+          clientId,
+          documents.slice(start, start + limit),
+        ),
         total: documents.length,
         page,
         limit,

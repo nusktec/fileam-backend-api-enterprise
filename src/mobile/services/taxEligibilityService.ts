@@ -62,11 +62,15 @@ export async function buildTaxEligibilityProfileForUser(
     user?.solopreneurRegistration ?? null,
   );
 
+  const { isCompanyTaxpayer } = await import(
+    "../../enterprise/services/clientTaxProfile"
+  );
+
   const taxEligibility = computeTaxEligibility({
     annualGrossTurnover: classificationInputs.turnover,
     totalFixedAssets: classificationInputs.fixedAssets,
     providesProfessionalServices: professional,
-    citApplicable: guidance.applicableTaxes.cit,
+    citApplicable: isCompanyTaxpayer(guidance, business),
     turnoverSource: classificationInputs.turnoverSource,
     fixedAssetsSource: classificationInputs.fixedAssetsSource,
   });

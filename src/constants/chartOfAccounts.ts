@@ -196,6 +196,21 @@ const INTERNAL_TO_CHART: Record<string, string> = {
   ASSET_SALE_PROCEEDS: "1140",
 };
 
+/** Equity accounts shared by the trial balance and general ledger. */
+export const EQUITY_ACCOUNTS: Array<{ code: string; name: string; normalDebit: boolean }> = [
+  { code: "SHARE_CAPITAL", name: "Share Capital", normalDebit: false },
+  { code: "OWNER_CAPITAL", name: "Owner Capital", normalDebit: false },
+  { code: "OTHER_EQUITY", name: "Other Equity", normalDebit: false },
+  { code: "ASSET_OPENING_EQUITY", name: "Opening Equity - Existing Assets", normalDebit: false },
+  { code: "OWNER_DRAWINGS", name: "Owner Drawings", normalDebit: true },
+];
+
+export const RETAINED_EARNINGS_ACCOUNT = {
+  code: "RETAINED_EARNINGS",
+  name: "Retained Earnings (prior years)",
+  normalDebit: false,
+};
+
 /** Map internal ledger account code to chart code. Null = omit (equity or unknown — do not invent). */
 export function resolveChartAccountCode(internalCode: string): string | null {
   if (/^\d{4}$/.test(internalCode)) {

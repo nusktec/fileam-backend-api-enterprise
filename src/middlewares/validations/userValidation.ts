@@ -87,13 +87,13 @@ function optionalBusinessProfileMoney(field: string) {
 
 const updateBusinessProfileValidation = [
   check("businessName").optional().isString(),
-  check("tin").optional().isString(),
-  check("rcNumber").optional().isString(),
-  check("businessType").optional().isString(),
+  check("tin").optional({ values: "null" }).isString(),
+  check("rcNumber").optional({ values: "null" }).isString(),
+  check("businessType").optional({ values: "null" }).isString(),
   check("sector").optional({ nullable: true }).isString(),
-  check("stateOfResidence").optional().isString(),
-  check("bankAccount").optional().isString(),
-  check("address").optional().isString(),
+  check("stateOfResidence").optional({ values: "null" }).isString(),
+  check("bankAccount").optional({ values: "null" }).isString(),
+  check("address").optional({ values: "null" }).isString(),
   optionalBusinessProfileMoney("totalFixedAssets"),
   optionalBusinessProfileMoney("annualGrossTurnover"),
   check("providesProfessionalServices")
